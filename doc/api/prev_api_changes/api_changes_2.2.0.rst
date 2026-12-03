@@ -9,7 +9,7 @@ New dependency
 
 `kiwisolver <https://github.com/nucleic/kiwi>`__ is now a required
 dependency to support the new constrained_layout,  see
-:ref:`constrainedlayout_guide` for
+:doc:`/tutorials/intermediate/constrainedlayout_guide` for
 more details.
 
 
@@ -61,7 +61,7 @@ the future, only broadcasting (1 column to *n* columns) will be performed.
 rcparams
 ~~~~~~~~
 
-The ``backend.qt4`` and ``backend.qt5`` rcParams were deprecated
+The :rc:`backend.qt4` and :rc:`backend.qt5` rcParams were deprecated
 in version 2.2.  In order to force the use of a specific Qt binding,
 either import that binding first, or set the ``QT_API`` environment
 variable.
@@ -74,7 +74,7 @@ rcParam.
 Deprecated ``Axis.unit_data``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Use ``Axis.units`` (which has long existed) instead.
+Use `.Axis.units` (which has long existed) instead.
 
 
 Removals
@@ -159,7 +159,7 @@ If `.MovieWriterRegistry` can't find the requested `.MovieWriter`, a
 more helpful `RuntimeError` message is now raised instead of the
 previously raised `KeyError`.
 
-``matplotlib.tight_layout.auto_adjust_subplotpars`` now raises `ValueError`
+`~.tight_layout.auto_adjust_subplotpars` now raises `ValueError`
 instead of `RuntimeError` when sizes of input lists don't match
 
 
@@ -169,7 +169,7 @@ instead of `RuntimeError` when sizes of input lists don't match
 `matplotlib.figure.Figure.set_figwidth` and
 `matplotlib.figure.Figure.set_figheight` had the keyword argument
 ``forward=False`` by default, but `.figure.Figure.set_size_inches` now defaults
-to ``forward=True``.  This makes these functions consistent.
+to ``forward=True``.  This makes these functions conistent.
 
 
 Do not truncate svg sizes to nearest point
@@ -198,11 +198,11 @@ Changes to Qt backend class MRO
 
 To support both Agg and cairo rendering for Qt backends all of the non-Agg
 specific code previously in ``backend_qt5agg.FigureCanvasQTAggBase`` has been
-moved to ``backend_qt5.FigureCanvasQT`` so it can be shared with the
+moved to :class:`.backend_qt5.FigureCanvasQT` so it can be shared with the
 cairo implementation.  The ``FigureCanvasQTAggBase.paintEvent``,
 ``FigureCanvasQTAggBase.blit``, and ``FigureCanvasQTAggBase.print_figure``
-methods have moved to ``FigureCanvasQTAgg.paintEvent``,
-``FigureCanvasQTAgg.blit``, and ``FigureCanvasQTAgg.print_figure``.
+methods have moved to :meth:`.FigureCanvasQTAgg.paintEvent`,
+:meth:`.FigureCanvasQTAgg.blit`, and :meth:`.FigureCanvasQTAgg.print_figure`.
 The first two methods assume that the instance is also a ``QWidget`` so to use
 ``FigureCanvasQTAggBase`` it was required to multiple inherit from a
 ``QWidget`` sub-class.
@@ -210,9 +210,9 @@ The first two methods assume that the instance is also a ``QWidget`` so to use
 Having moved all of its methods either up or down the class hierarchy
 ``FigureCanvasQTAggBase`` has been deprecated.  To do this without warning and
 to preserve as much API as possible, ``.backend_qt5agg.FigureCanvasQTAggBase``
-now inherits from ``backend_qt5.FigureCanvasQTAgg``.
+now inherits from :class:`.backend_qt5.FigureCanvasQTAgg`.
 
-The MRO for ``FigureCanvasQTAgg`` and ``FigureCanvasQTAggBase`` used to
+The MRO for :class:`.FigureCanvasQTAgg` and ``FigureCanvasQTAggBase`` used to
 be ::
 
 

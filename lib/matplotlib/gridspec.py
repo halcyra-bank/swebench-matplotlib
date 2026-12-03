@@ -5,9 +5,8 @@ r"""
 The `GridSpec` specifies the overall grid structure. Individual cells within
 the grid are referenced by `SubplotSpec`\s.
 
-Often, users need not access this module directly, and can use higher-level
-methods like `~.pyplot.subplots`, `~.pyplot.subplot_mosaic` and
-`~.Figure.subfigures`. See the tutorial :ref:`arranging_axes` for a guide.
+See the tutorial :doc:`/tutorials/intermediate/gridspec` for a comprehensive
+usage guide.
 """
 
 import copy
@@ -17,8 +16,7 @@ from numbers import Integral
 import numpy as np
 
 import matplotlib as mpl
-from matplotlib import _api, _pylab_helpers, _tight_layout
-from matplotlib._api import UNSET as _UNSET
+from matplotlib import _api, _pylab_helpers, tight_layout, rcParams
 from matplotlib.transforms import Bbox
 
 _log = logging.getLogger(__name__)
@@ -41,7 +39,7 @@ class GridSpecBase:
             relative width of ``width_ratios[i] / sum(width_ratios)``.
             If not given, all columns will have the same width.
         height_ratios : array-like of length *nrows*, optional
-            Defines the relative heights of the rows. Each row gets a
+            Defines the relative heights of the rows. Each column gets a
             relative height of ``height_ratios[i] / sum(height_ratios)``.
             If not given, all rows will have the same height.
         """
@@ -56,9 +54,9 @@ class GridSpecBase:
         self.set_width_ratios(width_ratios)
 
     def __repr__(self):
-        height_arg = (f', height_ratios={self._row_height_ratios!r}'
+        height_arg = (', height_ratios=%r' % (self._row_height_ratios,)
                       if len(set(self._row_height_ratios)) != 1 else '')
-        width_arg = (f', width_ratios={self._col_width_ratios!r}'
+        width_arg = (', width_ratios=%r' % (self._col_width_ratios,)
                      if len(set(self._col_width_ratios)) != 1 else '')
         return '{clsname}({nrows}, {ncols}{optionals})'.format(
             clsname=self.__class__.__name__,
@@ -104,15 +102,6 @@ class GridSpecBase:
 
         *width_ratios* must be of length *ncols*. Each column gets a relative
         width of ``width_ratios[i] / sum(width_ratios)``.
-
-        Notes
-        -----
-        If Axes have already been created from this GridSpec, this method only
-        updates the ratios stored by the GridSpec.  Existing Axes are not
-        repositioned automatically.  To apply the new ratios to existing
-        Axes, use a layout engine (for example, ``Figure(layout="constrained")``)
-        or re-evaluate each Axes' SubplotSpec with
-        ``ax.set_subplotspec(ax.get_subplotspec())``.
         """
         if width_ratios is None:
             width_ratios = [1] * self._ncols
@@ -135,15 +124,6 @@ class GridSpecBase:
 
         *height_ratios* must be of length *nrows*. Each row gets a relative
         height of ``height_ratios[i] / sum(height_ratios)``.
-
-        Notes
-        -----
-        If Axes have already been created from this GridSpec, this method only
-        updates the ratios stored by the GridSpec.  Existing Axes are not
-        repositioned automatically.  To apply the new ratios to existing
-        Axes, use a layout engine (for example, ``Figure(layout="constrained")``)
-        or re-evaluate each Axes' SubplotSpec with
-        ``ax.set_subplotspec(ax.get_subplotspec())``.
         """
         if height_ratios is None:
             height_ratios = [1] * self._nrows
@@ -160,7 +140,7 @@ class GridSpecBase:
         """
         return self._row_height_ratios
 
-    def get_grid_positions(self, fig):
+    def get_grid_positions(self, fig, raw=False):
         """
         Return the positions of the grid cells in figure coordinates.
 
@@ -169,6 +149,11 @@ class GridSpecBase:
         fig : `~matplotlib.figure.Figure`
             The figure the grid should be applied to. The subplot parameters
             (margins and spacing between subplots) are taken from *fig*.
+        raw : bool, default: False
+            If *True*, the subplot parameters of the figure are not taken
+            into account. The grid spans the range [0, 1] in both directions
+            without margins and there is no space between grid cells. This is
+            used for constrained_layout.
 
         Returns
         -------
@@ -177,13 +162,22 @@ class GridSpecBase:
             figure coordinates.
         """
         nrows, ncols = self.get_geometry()
-        subplot_params = self.get_subplot_params(fig)
-        left = subplot_params.left
-        right = subplot_params.right
-        bottom = subplot_params.bottom
-        top = subplot_params.top
-        wspace = subplot_params.wspace
-        hspace = subplot_params.hspace
+
+        if raw:
+            left = 0.
+            right = 1.
+            bottom = 0.
+            top = 1.
+            wspace = 0.
+            hspace = 0.
+        else:
+            subplot_params = self.get_subplot_params(fig)
+            left = subplot_params.left
+            right = subplot_params.right
+            bottom = subplot_params.bottom
+            top = subplot_params.top
+            wspace = subplot_params.wspace
+            hspace = subplot_params.hspace
         tot_width = right - left
         tot_height = top - bottom
 
@@ -214,8 +208,8 @@ class GridSpecBase:
         or create a new one
         """
         for ax in figure.get_axes():
-            gs = ax.get_gridspec()
-            if gs is not None:
+            if hasattr(ax, 'get_subplotspec'):
+                gs = ax.get_subplotspec().get_gridspec()
                 if hasattr(gs, 'get_topmost_subplotspec'):
                     # This is needed for colorbar gridspec layouts.
                     # This is probably OK because this whole logic tree
@@ -279,19 +273,28 @@ class GridSpecBase:
             raise ValueError("GridSpec.subplots() only works for GridSpecs "
                              "created with a parent figure")
 
-        if not isinstance(sharex, str):
+        if isinstance(sharex, bool):
             sharex = "all" if sharex else "none"
-        if not isinstance(sharey, str):
+        if isinstance(sharey, bool):
             sharey = "all" if sharey else "none"
-
-        _api.check_in_list(["all", "row", "col", "none", False, True],
+        # This check was added because it is very easy to type
+        # `subplots(1, 2, 1)` when `subplot(1, 2, 1)` was intended.
+        # In most cases, no error will ever occur, but mysterious behavior
+        # will result because what was intended to be the subplot index is
+        # instead treated as a bool for sharex.  This check should go away
+        # once sharex becomes kwonly.
+        if isinstance(sharex, Integral):
+            _api.warn_external(
+                "sharex argument to subplots() was an integer.  Did you "
+                "intend to use subplot() (without 's')?")
+        _api.check_in_list(["all", "row", "col", "none"],
                            sharex=sharex, sharey=sharey)
         if subplot_kw is None:
             subplot_kw = {}
         # don't mutate kwargs passed by user...
         subplot_kw = subplot_kw.copy()
 
-        # Create array to hold all Axes.
+        # Create array to hold all axes.
         axarr = np.empty((self._nrows, self._ncols), dtype=object)
         for row in range(self._nrows):
             for col in range(self._ncols):
@@ -303,12 +306,13 @@ class GridSpecBase:
                     self[row, col], **subplot_kw)
 
         # turn off redundant tick labeling
-        if sharex in ["col", "all"]:
-            for ax in axarr.flat:
-                ax._label_outer_xaxis(skip_non_rectangular_axes=True)
-        if sharey in ["row", "all"]:
-            for ax in axarr.flat:
-                ax._label_outer_yaxis(skip_non_rectangular_axes=True)
+        if all(ax.name == "rectilinear" for ax in axarr.flat):
+            if sharex in ["col", "all"]:
+                for ax in axarr.flat:
+                    ax._label_outer_xaxis()
+            if sharey in ["row", "all"]:
+                for ax in axarr.flat:
+                    ax._label_outer_yaxis()
 
         if squeeze:
             # Discarding unneeded dimensions that equal 1.  If we only have one
@@ -324,10 +328,8 @@ class GridSpec(GridSpecBase):
     A grid layout to place subplots within a figure.
 
     The location of the grid cells is determined in a similar way to
-    `.SubplotParams` using *left*, *right*, *top*, *bottom*, *wspace*
+    `~.figure.SubplotParams` using *left*, *right*, *top*, *bottom*, *wspace*
     and *hspace*.
-
-    Indexing a GridSpec instance returns a `.SubplotSpec`.
     """
     def __init__(self, nrows, ncols, figure=None,
                  left=None, bottom=None, right=None, top=None,
@@ -339,7 +341,7 @@ class GridSpec(GridSpecBase):
         nrows, ncols : int
             The number of rows and columns of the grid.
 
-        figure : `.Figure`, optional
+        figure : `~.figure.Figure`, optional
             Only used for constrained layout to create a proper layoutgrid.
 
         left, right, top, bottom : float, optional
@@ -366,7 +368,7 @@ class GridSpec(GridSpecBase):
             If not given, all columns will have the same width.
 
         height_ratios : array-like of length *nrows*, optional
-            Defines the relative heights of the rows. Each row gets a
+            Defines the relative heights of the rows. Each column gets a
             relative height of ``height_ratios[i] / sum(height_ratios)``.
             If not given, all rows will have the same height.
 
@@ -385,8 +387,7 @@ class GridSpec(GridSpecBase):
 
     _AllowedKeys = ["left", "bottom", "right", "top", "wspace", "hspace"]
 
-    def update(self, *, left=_UNSET, bottom=_UNSET, right=_UNSET, top=_UNSET,
-               wspace=_UNSET, hspace=_UNSET):
+    def update(self, **kwargs):
         """
         Update the subplot parameters of the grid.
 
@@ -397,30 +398,22 @@ class GridSpec(GridSpecBase):
         ----------
         left, right, top, bottom : float or None, optional
             Extent of the subplots as a fraction of figure width or height.
-        wspace, hspace : float or None, optional
+        wspace, hspace : float, optional
             Spacing between the subplots as a fraction of the average subplot
             width / height.
         """
-        if left is not _UNSET:
-            self.left = left
-        if bottom is not _UNSET:
-            self.bottom = bottom
-        if right is not _UNSET:
-            self.right = right
-        if top is not _UNSET:
-            self.top = top
-        if wspace is not _UNSET:
-            self.wspace = wspace
-        if hspace is not _UNSET:
-            self.hspace = hspace
-
+        for k, v in kwargs.items():
+            if k in self._AllowedKeys:
+                setattr(self, k, v)
+            else:
+                raise AttributeError(f"{k} is an unknown keyword")
         for figmanager in _pylab_helpers.Gcf.figs.values():
             for ax in figmanager.canvas.figure.axes:
-                if ax.get_subplotspec() is not None:
+                if isinstance(ax, mpl.axes.SubplotBase):
                     ss = ax.get_subplotspec().get_topmost_subplotspec()
                     if ss.get_gridspec() == self:
-                        fig = ax.get_figure(root=False)
-                        ax._set_position(ax.get_subplotspec().get_position(fig))
+                        ax._set_position(
+                            ax.get_subplotspec().get_position(ax.figure))
 
     def get_subplot_params(self, figure=None):
         """
@@ -431,13 +424,10 @@ class GridSpec(GridSpecBase):
         - non-*None* attributes of the GridSpec
         - the provided *figure*
         - :rc:`figure.subplot.*`
-
-        Note that the ``figure`` attribute of the GridSpec is always ignored.
         """
         if figure is None:
-            kw = {k: mpl.rcParams["figure.subplot."+k]
-                  for k in self._AllowedKeys}
-            subplotpars = SubplotParams(**kw)
+            kw = {k: rcParams["figure.subplot."+k] for k in self._AllowedKeys}
+            subplotpars = mpl.figure.SubplotParams(**kw)
         else:
             subplotpars = copy.copy(figure.subplotpars)
 
@@ -461,27 +451,31 @@ class GridSpec(GridSpecBase):
 
         Parameters
         ----------
-        figure : `.Figure`
-            The figure.
-        renderer :  `.RendererBase` subclass, optional
-            The renderer to be used.
         pad : float
             Padding between the figure edge and the edges of subplots, as a
             fraction of the font-size.
         h_pad, w_pad : float, optional
             Padding (height/width) between edges of adjacent subplots.
             Defaults to *pad*.
-        rect : tuple (left, bottom, right, top), default: None
+        rect : tuple of 4 floats, default: (0, 0, 1, 1), i.e. the whole figure
             (left, bottom, right, top) rectangle in normalized figure
             coordinates that the whole subplots area (including labels) will
-            fit into. Default (None) is the whole figure.
+            fit into.
         """
+
+        subplotspec_list = tight_layout.get_subplotspec_list(
+            figure.axes, grid_spec=self)
+        if None in subplotspec_list:
+            _api.warn_external("This figure includes Axes that are not "
+                               "compatible with tight_layout, so results "
+                               "might be incorrect.")
+
         if renderer is None:
-            renderer = figure._get_renderer()
-        kwargs = _tight_layout.get_tight_layout_figure(
-            figure, figure.axes,
-            _tight_layout.get_subplotspec_list(figure.axes, grid_spec=self),
-            renderer, pad=pad, h_pad=h_pad, w_pad=w_pad, rect=rect)
+            renderer = tight_layout.get_renderer(figure)
+
+        kwargs = tight_layout.get_tight_layout_figure(
+            figure, figure.axes, subplotspec_list, renderer,
+            pad=pad, h_pad=h_pad, w_pad=w_pad, rect=rect)
         if kwargs:
             self.update(**kwargs)
 
@@ -496,28 +490,15 @@ class GridSpecFromSubplotSpec(GridSpecBase):
                  wspace=None, hspace=None,
                  height_ratios=None, width_ratios=None):
         """
-        Parameters
-        ----------
-        nrows, ncols : int
-            Number of rows and number of columns of the grid.
-        subplot_spec : SubplotSpec
-            Spec from which the layout parameters are inherited.
-        wspace, hspace : float, optional
-            See `GridSpec` for more details. If not specified default values
-            (from the figure or rcParams) are used.
-        height_ratios : array-like of length *nrows*, optional
-            See `GridSpecBase` for details.
-        width_ratios : array-like of length *ncols*, optional
-            See `GridSpecBase` for details.
+        The number of rows and number of columns of the grid need to
+        be set. An instance of SubplotSpec is also needed to be set
+        from which the layout parameters will be inherited. The wspace
+        and hspace of the layout can be optionally specified or the
+        default values (from the figure or rcParams) will be used.
         """
         self._wspace = wspace
         self._hspace = hspace
-        if isinstance(subplot_spec, SubplotSpec):
-            self._subplot_spec = subplot_spec
-        else:
-            raise TypeError(
-                            "subplot_spec must be type SubplotSpec, "
-                            "usually from GridSpec, or axes.get_subplotspec.")
+        self._subplot_spec = subplot_spec
         self.figure = self._subplot_spec.get_gridspec().figure
         super().__init__(nrows, ncols,
                          width_ratios=width_ratios,
@@ -527,17 +508,17 @@ class GridSpecFromSubplotSpec(GridSpecBase):
         """Return a dictionary of subplot layout parameters."""
         hspace = (self._hspace if self._hspace is not None
                   else figure.subplotpars.hspace if figure is not None
-                  else mpl.rcParams["figure.subplot.hspace"])
+                  else rcParams["figure.subplot.hspace"])
         wspace = (self._wspace if self._wspace is not None
                   else figure.subplotpars.wspace if figure is not None
-                  else mpl.rcParams["figure.subplot.wspace"])
+                  else rcParams["figure.subplot.wspace"])
 
         figbox = self._subplot_spec.get_position(figure)
         left, bottom, right, top = figbox.extents
 
-        return SubplotParams(left=left, right=right,
-                             bottom=bottom, top=top,
-                             wspace=wspace, hspace=hspace)
+        return mpl.figure.SubplotParams(left=left, right=right,
+                                        bottom=bottom, top=top,
+                                        wspace=wspace, hspace=hspace)
 
     def get_topmost_subplotspec(self):
         """
@@ -552,17 +533,17 @@ class SubplotSpec:
 
     .. note::
 
-        Likely, you will never instantiate a `SubplotSpec` yourself. Instead,
-        you will typically obtain one from a `GridSpec` using item-access.
+        Likely, you'll never instantiate a `SubplotSpec` yourself. Instead you
+        will typically obtain one from a `GridSpec` using item-access.
 
     Parameters
     ----------
     gridspec : `~matplotlib.gridspec.GridSpec`
         The GridSpec, which the subplot is referencing.
     num1, num2 : int
-        The subplot will occupy the *num1*-th cell of the given
-        *gridspec*.  If *num2* is provided, the subplot will span between
-        *num1*-th cell and *num2*-th cell **inclusive**.
+        The subplot will occupy the num1-th cell of the given
+        gridspec.  If num2 is provided, the subplot will span between
+        num1-th cell and num2-th cell *inclusive*.
 
         The index starts from 0.
     """
@@ -601,7 +582,8 @@ class SubplotSpec:
         elif len(args) == 3:
             rows, cols, num = args
         else:
-            raise _api.nargs_error("subplot", takes="1 or 3", given=len(args))
+            raise TypeError(f"subplot() takes 1 or 3 positional arguments but "
+                            f"{len(args)} were given")
 
         gs = GridSpec._check_gridspec_exists(figure, rows, cols)
         if gs is None:
@@ -615,9 +597,7 @@ class SubplotSpec:
         else:
             if not isinstance(num, Integral) or num < 1 or num > rows*cols:
                 raise ValueError(
-                    f"num must be an integer with 1 <= num <= {rows*cols}, "
-                    f"not {num!r}"
-                )
+                    f"num must be 1 <= num <= {rows*cols}, not {num!r}")
             i = j = num
         return gs[i-1:j]
 
@@ -631,6 +611,9 @@ class SubplotSpec:
     @num2.setter
     def num2(self, value):
         self._num2 = value
+
+    def __getstate__(self):
+        return {**self.__dict__}
 
     def get_gridspec(self):
         return self._gridspec
@@ -673,7 +656,8 @@ class SubplotSpec:
     def is_last_col(self):
         return self.colspan.stop == self.get_gridspec().ncols
 
-    def get_position(self, figure):
+    @_api.delete_parameter("3.4", "return_all")
+    def get_position(self, figure, return_all=False):
         """
         Update the subplot position from ``figure.subplotpars``.
         """
@@ -687,7 +671,12 @@ class SubplotSpec:
         fig_top = fig_tops[rows].max()
         fig_left = fig_lefts[cols].min()
         fig_right = fig_rights[cols].max()
-        return Bbox.from_extents(fig_left, fig_bottom, fig_right, fig_top)
+        figbox = Bbox.from_extents(fig_left, fig_bottom, fig_right, fig_top)
+
+        if return_all:
+            return figbox, rows[0], cols[0], nrows, ncols
+        else:
+            return figbox
 
     def get_topmost_subplotspec(self):
         """
@@ -726,7 +715,7 @@ class SubplotSpec:
             Number of rows in grid.
 
         ncols : int
-            Number of columns in grid.
+            Number or columns in grid.
 
         Returns
         -------
@@ -754,72 +743,3 @@ class SubplotSpec:
                 fig.add_subplot(gssub[0, i])
         """
         return GridSpecFromSubplotSpec(nrows, ncols, self, **kwargs)
-
-
-class SubplotParams:
-    """
-    Parameters defining the positioning of a subplots grid in a figure.
-    """
-
-    def __init__(self, left=None, bottom=None, right=None, top=None,
-                 wspace=None, hspace=None):
-        """
-        Defaults are given by :rc:`figure.subplot.[name]`.
-
-        Parameters
-        ----------
-        left : float, optional
-            The position of the left edge of the subplots,
-            as a fraction of the figure width.
-        right : float, optional
-            The position of the right edge of the subplots,
-            as a fraction of the figure width.
-        bottom : float, optional
-            The position of the bottom edge of the subplots,
-            as a fraction of the figure height.
-        top : float, optional
-            The position of the top edge of the subplots,
-            as a fraction of the figure height.
-        wspace : float, optional
-            The width of the padding between subplots,
-            as a fraction of the average Axes width.
-        hspace : float, optional
-            The height of the padding between subplots,
-            as a fraction of the average Axes height.
-        """
-        for key in ["left", "bottom", "right", "top", "wspace", "hspace"]:
-            setattr(self, key, mpl.rcParams[f"figure.subplot.{key}"])
-        self.update(left, bottom, right, top, wspace, hspace)
-
-    def update(self, left=None, bottom=None, right=None, top=None,
-               wspace=None, hspace=None):
-        """
-        Update the dimensions of the passed parameters. *None* means unchanged.
-        """
-        if ((left if left is not None else self.left)
-                >= (right if right is not None else self.right)):
-            raise ValueError('left cannot be >= right')
-        if ((bottom if bottom is not None else self.bottom)
-                >= (top if top is not None else self.top)):
-            raise ValueError('bottom cannot be >= top')
-        if left is not None:
-            self.left = left
-        if right is not None:
-            self.right = right
-        if bottom is not None:
-            self.bottom = bottom
-        if top is not None:
-            self.top = top
-        if wspace is not None:
-            self.wspace = wspace
-        if hspace is not None:
-            self.hspace = hspace
-
-    def reset(self):
-        """Restore the subplot positioning parameters to the default rcParams values"""
-        for key in self.to_dict():
-            setattr(self, key, mpl.rcParams[f'figure.subplot.{key}'])
-
-    def to_dict(self):
-        """Return a copy of the subplot parameters as a dict."""
-        return self.__dict__.copy()

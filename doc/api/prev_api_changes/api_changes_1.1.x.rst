@@ -1,6 +1,6 @@
 
-API Changes in 1.1.x
-====================
+Changes in 1.1.x
+================
 
 * Added new :class:`matplotlib.sankey.Sankey` for generating Sankey diagrams.
 

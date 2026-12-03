@@ -1,112 +1,23 @@
-
 .. _users-guide-index:
 
-.. redirect-from:: /contents
-.. redirect-from:: /users/explain
+############
+User's guide
+############
 
+.. only:: html
 
-Using Matplotlib
-================
-
-.. grid:: 1 1 2 2
-
-    .. grid-item-card::
-        :padding: 2
-
-        .. toctree::
-            :maxdepth: 2
-            :includehidden:
-
-            explain/quick_start
-
-        .. toctree::
-            :maxdepth: 1
-
-            faq.rst
-
-    .. grid-item-card::
-        :padding: 2
-
-        .. toctree::
-            :maxdepth: 2
-            :includehidden:
-
-            explain/figure/index
-
-    .. grid-item-card::
-        :padding: 2
-
-        .. toctree::
-            :maxdepth: 2
-            :includehidden:
-
-            explain/axes/index
-
-
-    .. grid-item-card::
-        :padding: 2
-
-        .. toctree::
-            :maxdepth: 2
-            :includehidden:
-
-            explain/artists/index
-
-    .. grid-item-card::
-        :padding: 2
-
-        .. toctree::
-            :maxdepth: 1
-            :includehidden:
-
-            explain/configuration
-
-        .. toctree::
-            :maxdepth: 2
-            :includehidden:
-
-            explain/customizing
-
-    .. grid-item-card::
-        :padding: 2
-
-        .. toctree::
-            :maxdepth: 2
-            :includehidden:
-
-            explain/colors/index
-
-    .. grid-item-card::
-        :padding: 2
-
-        .. toctree::
-            :maxdepth: 2
-            :includehidden:
-
-            explain/text/index
-
-    .. grid-item-card::
-        :padding: 2
-
-        .. toctree::
-            :maxdepth: 2
-            :includehidden:
-
-            explain/animations/index
-
-    .. grid-item-card::
-        :padding: 2
-
-        .. toctree::
-            :maxdepth: 2
-            :includehidden:
-
-            explain/toolkits/index
-
+    :Release: |version|
+    :Date: |today|
 
 .. toctree::
-    :hidden:
+    :maxdepth: 2
 
-    getting_started/index
-    ../install/index
-    glossary
+    interactive.rst
+    fonts.rst
+    release_notes.rst
+    license.rst
+    ../citing.rst
+    ../resources/index.rst
+    ../faq/index.rst
+    credits.rst
+    history.rst

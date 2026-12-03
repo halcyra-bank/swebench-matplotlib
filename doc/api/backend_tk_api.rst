@@ -1,11 +1,14 @@
-******************************************************************************
-``matplotlib.backends.backend_tkagg``, ``matplotlib.backends.backend_tkcairo``
-******************************************************************************
+
+:mod:`matplotlib.backends.backend_tkagg`
+========================================
 
 .. automodule:: matplotlib.backends.backend_tkagg
    :members:
    :undoc-members:
    :show-inheritance:
+
+:mod:`matplotlib.backends.backend_tkcairo`
+==========================================
 
 .. automodule:: matplotlib.backends.backend_tkcairo
    :members:

@@ -1,335 +1,348 @@
-#include <pybind11/pybind11.h>
-#include <pybind11/native_enum.h>
-#include <pybind11/numpy.h>
-#ifdef PYBIND11_HAS_SUBINTERPRETER_SUPPORT
-#include <pybind11/subinterpreter.h>
-#endif
-
-#include <algorithm>
-
+#include "mplutils.h"
 #include "_image_resample.h"
+#include "numpy_cpp.h"
 #include "py_converters.h"
 
-namespace py = pybind11;
-using namespace pybind11::literals;
 
 /**********************************************************************
  * Free functions
  * */
 
 const char* image_resample__doc__ =
-R"""(Resample input_array, blending it in-place into output_array, using an affine transform.
+"resample(input_array, output_array, matrix, interpolation=NEAREST, alpha=1.0, norm=False, radius=1)\n\n"
 
-Parameters
-----------
-input_array : 2-d or 3-d NumPy array of float, double or `numpy.uint8`
-    If 2-d, the image is grayscale.  If 3-d, the image must be of size 4 in the last
-    dimension and represents RGBA data.
+"Resample input_array, blending it in-place into output_array, using an\n"
+"affine transformation.\n\n"
 
-output_array : 2-d or 3-d NumPy array of float, double or `numpy.uint8`
-    The dtype and number of dimensions must match `input_array`.
+"Parameters\n"
+"----------\n"
+"input_array : 2-d or 3-d Numpy array of float, double or uint8\n"
+"    If 2-d, the image is grayscale.  If 3-d, the image must be of size\n"
+"    4 in the last dimension and represents RGBA data.\n\n"
 
-transform : matplotlib.transforms.Transform instance
-    The transformation from the input array to the output array.
+"output_array : 2-d or 3-d Numpy array of float, double or uint8\n"
+"    The dtype and number of dimensions must match `input_array`.\n\n"
 
-interpolation : int, default: NEAREST
-    The interpolation method.  Must be one of the following constants defined in this
-    module:
+"transform : matplotlib.transforms.Transform instance\n"
+"    The transformation from the input array to the output\n"
+"    array.\n\n"
 
-      NEAREST, BILINEAR, BICUBIC, SPLINE16, SPLINE36, HANNING, HAMMING, HERMITE, KAISER,
-      QUADRIC, CATROM, GAUSSIAN, BESSEL, MITCHELL, SINC, LANCZOS, BLACKMAN
+"interpolation : int, optional\n"
+"    The interpolation method.  Must be one of the following constants\n"
+"    defined in this module:\n\n"
 
-resample : bool, optional
-    When `True`, use a full resampling method.  When `False`, only resample when the
-    output image is larger than the input image.
+"      NEAREST (default), BILINEAR, BICUBIC, SPLINE16, SPLINE36,\n"
+"      HANNING, HAMMING, HERMITE, KAISER, QUADRIC, CATROM, GAUSSIAN,\n"
+"      BESSEL, MITCHELL, SINC, LANCZOS, BLACKMAN\n\n"
 
-alpha : float, default: 1
-    The transparency level, from 0 (transparent) to 1 (opaque).
+"resample : bool, optional\n"
+"    When `True`, use a full resampling method.  When `False`, only\n"
+"    resample when the output image is larger than the input image.\n\n"
 
-norm : bool, default: False
-    Whether to norm the interpolation function.
+"alpha : float, optional\n"
+"    The level of transparency to apply.  1.0 is completely opaque.\n"
+"    0.0 is completely transparent.\n\n"
 
-radius: float, default: 1
-    The radius of the kernel, if method is SINC, LANCZOS or BLACKMAN.
-)""";
+"norm : bool, optional\n"
+"    Whether to norm the interpolation function.  Default is `False`.\n\n"
+
+"radius: float, optional\n"
+"    The radius of the kernel, if method is SINC, LANCZOS or BLACKMAN.\n"
+"    Default is 1.\n";
 
 
-static py::array_t<double>
-_get_transform_mesh(const py::object& transform, const py::ssize_t *dims)
+static PyArrayObject *
+_get_transform_mesh(PyObject *py_affine, npy_intp *dims)
 {
     /* TODO: Could we get away with float, rather than double, arrays here? */
 
     /* Given a non-affine transform object, create a mesh that maps
-    every pixel center in the output image to the input image.  This is used
+    every pixel in the output image to the input image.  This is used
     as a lookup table during the actual resampling. */
 
-    // If attribute doesn't exist, raises Python AttributeError
-    auto inverse = transform.attr("inverted")();
+    PyObject *py_inverse = NULL;
+    npy_intp out_dims[3];
 
-    py::ssize_t mesh_dims[2] = {dims[0]*dims[1], 2};
-    py::array_t<double> input_mesh(mesh_dims);
-    auto p = input_mesh.mutable_data();
+    out_dims[0] = dims[0] * dims[1];
+    out_dims[1] = 2;
 
-    for (auto y = 0; y < dims[0]; ++y) {
-        for (auto x = 0; x < dims[1]; ++x) {
-            // The convention for the supplied transform is that pixel centers
-            // are at 0.5, 1.5, 2.5, etc.
-            *p++ = (double)x + 0.5;
-            *p++ = (double)y + 0.5;
+    py_inverse = PyObject_CallMethod(py_affine, "inverted", NULL);
+    if (py_inverse == NULL) {
+        return NULL;
+    }
+
+    numpy::array_view<double, 2> input_mesh(out_dims);
+    double *p = (double *)input_mesh.data();
+
+    for (npy_intp y = 0; y < dims[0]; ++y) {
+        for (npy_intp x = 0; x < dims[1]; ++x) {
+            *p++ = (double)x;
+            *p++ = (double)y;
         }
     }
 
-    auto output_mesh = inverse.attr("transform")(input_mesh);
+    PyObject *output_mesh = PyObject_CallMethod(
+        py_inverse, "transform", "O", input_mesh.pyobj_steal());
 
-    auto output_mesh_array =
-        py::array_t<double, py::array::c_style | py::array::forcecast>(output_mesh);
+    Py_DECREF(py_inverse);
 
-    if (output_mesh_array.ndim() != 2) {
-        throw std::runtime_error(mpl::format(
-            "Inverse transformed mesh array should be 2D not {}D",
-            output_mesh_array.ndim()));
+    if (output_mesh == NULL) {
+        return NULL;
     }
 
-    // An undersized mesh would be read out of bounds by the resampler.
-    if (output_mesh_array.shape(0) != mesh_dims[0] ||
-            output_mesh_array.shape(1) != mesh_dims[1]) {
-        throw std::runtime_error(mpl::format(
-            "Inverse transformed mesh array should have shape ({}, {}) not ({}, {})",
-            mesh_dims[0], mesh_dims[1],
-            output_mesh_array.shape(0), output_mesh_array.shape(1)));
+    PyArrayObject *output_mesh_array =
+        (PyArrayObject *)PyArray_ContiguousFromAny(
+            output_mesh, NPY_DOUBLE, 2, 2);
+
+    Py_DECREF(output_mesh);
+
+    if (output_mesh_array == NULL) {
+        return NULL;
     }
 
     return output_mesh_array;
 }
 
 
-// Using generic py::array for input and output arrays rather than the more usual
-// py::array_t<type> as this function supports multiple array dtypes.
+template<class T>
 static void
-image_resample(py::array input_array,
-               py::array& output_array,
-               const py::object& transform,
-               interpolation_e interpolation,
-               bool resample_,  // Avoid name clash with resample() function
-               float alpha,
-               bool norm,
-               float radius)
+resample(PyArrayObject* input, PyArrayObject* output, resample_params_t params)
 {
-    // Validate input_array
-    auto dtype = input_array.dtype();  // Validated when determine resampler below
-    auto ndim = input_array.ndim();
+    Py_BEGIN_ALLOW_THREADS
+    resample(
+        (T*)PyArray_DATA(input), PyArray_DIM(input, 1), PyArray_DIM(input, 0),
+        (T*)PyArray_DATA(output), PyArray_DIM(output, 1), PyArray_DIM(output, 0),
+        params);
+    Py_END_ALLOW_THREADS
+}
 
-    if (ndim != 2 && ndim != 3) {
-        throw std::invalid_argument("Input array must be a 2D or 3D array");
-    }
 
-    if (ndim == 3 && input_array.shape(2) != 4) {
-        throw std::invalid_argument(mpl::format(
-            "3D input array must be RGBA with shape (M, N, 4), has trailing dimension of {}",
-            input_array.shape(2)));
-    }
-
-    // Ensure input array is contiguous, regardless of dtype
-    input_array = py::array::ensure(input_array, py::array::c_style);
-    if (!input_array) {
-        throw std::invalid_argument("Input array could not be made C-contiguous");
-    }
-
-    // Validate output array
-    auto out_ndim = output_array.ndim();
-
-    if (out_ndim != ndim) {
-        throw std::invalid_argument(mpl::format(
-            "Input ({}D) and output ({}D) arrays have different dimensionalities",
-            ndim, out_ndim));
-    }
-
-    if (out_ndim == 3 && output_array.shape(2) != 4) {
-        throw std::invalid_argument(mpl::format(
-            "3D output array must be RGBA with shape (M, N, 4), has trailing dimension of {}",
-            output_array.shape(2)));
-    }
-
-    if (!output_array.dtype().is(dtype)) {
-        throw std::invalid_argument("Input and output arrays have mismatched types");
-    }
-
-    if ((output_array.flags() & py::array::c_style) == 0) {
-        throw std::invalid_argument("Output array must be C-contiguous");
-    }
-
-    if (!output_array.writeable()) {
-        throw std::invalid_argument("Output array must be writeable");
-    }
-
+static PyObject *
+image_resample(PyObject *self, PyObject* args, PyObject *kwargs)
+{
+    PyObject *py_input_array = NULL;
+    PyObject *py_output_array = NULL;
+    PyObject *py_transform = NULL;
     resample_params_t params;
-    params.interpolation = interpolation;
-    params.transform_mesh = nullptr;
-    params.resample = resample_;
-    params.norm = norm;
-    params.radius = radius;
-    params.alpha = alpha;
 
-    // Only used if transform is not affine.
-    // Need to keep it in scope for the duration of this function.
-    py::array_t<double> transform_mesh;
+    PyArrayObject *input_array = NULL;
+    PyArrayObject *output_array = NULL;
+    PyArrayObject *transform_mesh_array = NULL;
 
-    // Validate transform
-    if (transform.is_none()) {
+    params.interpolation = NEAREST;
+    params.transform_mesh = NULL;
+    params.resample = false;
+    params.norm = false;
+    params.radius = 1.0;
+    params.alpha = 1.0;
+
+    const char *kwlist[] = {
+        "input_array", "output_array", "transform", "interpolation",
+        "resample", "alpha", "norm", "radius", NULL };
+
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "OOO|iO&dO&d:resample", (char **)kwlist,
+            &py_input_array, &py_output_array, &py_transform,
+            &params.interpolation, &convert_bool, &params.resample,
+            &params.alpha, &convert_bool, &params.norm, &params.radius)) {
+        return NULL;
+    }
+
+    if (params.interpolation < 0 || params.interpolation >= _n_interpolation) {
+        PyErr_Format(PyExc_ValueError, "invalid interpolation value %d",
+                     params.interpolation);
+        goto error;
+    }
+
+    input_array = (PyArrayObject *)PyArray_FromAny(
+        py_input_array, NULL, 2, 3, NPY_ARRAY_C_CONTIGUOUS, NULL);
+    if (input_array == NULL) {
+        goto error;
+    }
+
+    if (!PyArray_Check(py_output_array)) {
+        PyErr_SetString(PyExc_ValueError, "output array must be a NumPy array");
+        goto error;
+    }
+    output_array = (PyArrayObject *)py_output_array;
+    if (!PyArray_IS_C_CONTIGUOUS(output_array)) {
+        PyErr_SetString(PyExc_ValueError, "output array must be C-contiguous");
+        goto error;
+    }
+    if (PyArray_NDIM(output_array) < 2 || PyArray_NDIM(output_array) > 3) {
+        PyErr_SetString(PyExc_ValueError,
+                        "output array must be 2- or 3-dimensional");
+        goto error;
+    }
+
+    if (py_transform == NULL || py_transform == Py_None) {
         params.is_affine = true;
     } else {
-        // Raises Python AttributeError if no such attribute or TypeError if cast fails
-        bool is_affine = py::cast<bool>(transform.attr("is_affine"));
+        PyObject *py_is_affine;
+        int py_is_affine2;
+        py_is_affine = PyObject_GetAttrString(py_transform, "is_affine");
+        if (py_is_affine == NULL) {
+            goto error;
+        }
 
-        if (is_affine) {
-            convert_trans_affine(transform, params.affine);
-            params.is_affine = is_affine;
+        py_is_affine2 = PyObject_IsTrue(py_is_affine);
+        Py_DECREF(py_is_affine);
+
+        if (py_is_affine2 == -1) {
+            goto error;
+        } else if (py_is_affine2) {
+            if (!convert_trans_affine(py_transform, &params.affine)) {
+                goto error;
+            }
+            params.is_affine = true;
         } else {
-            transform_mesh = _get_transform_mesh(transform, output_array.shape());
-            params.transform_mesh = transform_mesh.data();
+            transform_mesh_array = _get_transform_mesh(
+                py_transform, PyArray_DIMS(output_array));
+            if (transform_mesh_array == NULL) {
+                goto error;
+            }
+            params.transform_mesh = (double *)PyArray_DATA(transform_mesh_array);
             params.is_affine = false;
         }
     }
 
-    if (auto resampler =
-            (ndim == 2) ? (
-                (dtype.equal(py::dtype::of<std::uint8_t>())) ? resample<agg::gray8> :
-                (dtype.equal(py::dtype::of<std::int8_t>())) ? resample<agg::gray8> :
-                (dtype.equal(py::dtype::of<std::uint16_t>())) ? resample<agg::gray16> :
-                (dtype.equal(py::dtype::of<std::int16_t>())) ? resample<agg::gray16> :
-                (dtype.equal(py::dtype::of<float>())) ? resample<agg::gray32> :
-                (dtype.equal(py::dtype::of<double>())) ? resample<agg::gray64> :
-                nullptr) : (
-            // ndim == 3
-                (dtype.equal(py::dtype::of<std::uint8_t>())) ? resample<agg::rgba8> :
-                (dtype.equal(py::dtype::of<std::int8_t>())) ? resample<agg::rgba8> :
-                (dtype.equal(py::dtype::of<std::uint16_t>())) ? resample<agg::rgba16> :
-                (dtype.equal(py::dtype::of<std::int16_t>())) ? resample<agg::rgba16> :
-                (dtype.equal(py::dtype::of<float>())) ? resample<agg::rgba32> :
-                (dtype.equal(py::dtype::of<double>())) ? resample<agg::rgba64> :
-                nullptr)) {
-        Py_BEGIN_ALLOW_THREADS
-        resampler(
-            input_array.data(), input_array.shape(1), input_array.shape(0),
-            output_array.mutable_data(), output_array.shape(1), output_array.shape(0),
-            params);
-        Py_END_ALLOW_THREADS
-    } else {
-        throw std::invalid_argument("arrays must be of dtype byte, short, float32 or float64");
+    if (PyArray_NDIM(input_array) != PyArray_NDIM(output_array)) {
+        PyErr_Format(
+            PyExc_ValueError,
+            "Mismatched number of dimensions. Got %d and %d.",
+            PyArray_NDIM(input_array), PyArray_NDIM(output_array));
+        goto error;
     }
-}
 
+    if (PyArray_TYPE(input_array) != PyArray_TYPE(output_array)) {
+        PyErr_SetString(PyExc_ValueError, "Mismatched types");
+        goto error;
+    }
 
-[[noreturn]] static void
-raise_image_comparison_failure(std::string msg)
-{
-    auto exceptions = py::module_::import("matplotlib.testing.exceptions");
-    auto ImageComparisonFailure = exceptions.attr("ImageComparisonFailure");
-    py::set_error(ImageComparisonFailure, msg.c_str());
-    throw py::error_already_set();
-}
-
-
-// This is used by matplotlib.testing.compare to calculate RMS and a difference image.
-static py::tuple
-calculate_rms_and_diff(py::array_t<unsigned char> expected_image,
-                       py::array_t<unsigned char> actual_image)
-{
-    for (const auto & [image, name] : {std::pair{expected_image, "Expected"},
-                                       std::pair{actual_image, "Actual"}})
-    {
-        if (image.ndim() != 3) {
-            raise_image_comparison_failure(mpl::format(
-                "{} image must be 3-dimensional, but is {}-dimensional",
-                name, image.ndim()));
+    if (PyArray_NDIM(input_array) == 3) {
+        if (PyArray_DIM(output_array, 2) != 4) {
+            PyErr_SetString(
+                PyExc_ValueError,
+                "Output array must be RGBA");
+            goto error;
         }
-    }
 
-    auto height = expected_image.shape(0);
-    auto width = expected_image.shape(1);
-    auto depth = expected_image.shape(2);
-
-    if (depth != 3 && depth != 4) {
-        raise_image_comparison_failure(mpl::format(
-            "Image must be RGB or RGBA but has depth {}", depth));
-    }
-
-    if (height != actual_image.shape(0) || width != actual_image.shape(1) ||
-            depth != actual_image.shape(2)) {
-        raise_image_comparison_failure(mpl::format(
-            "Image sizes do not match expected size: {expected_image.shape} "
-            "actual size {actual_image.shape}",
-            "expected_image"_a=expected_image, "actual_image"_a=actual_image));
-    }
-    auto expected = expected_image.unchecked<3>();
-    auto actual = actual_image.unchecked<3>();
-
-    py::ssize_t diff_dims[3] = {height, width, 3};
-    py::array_t<unsigned char> diff_image(diff_dims);
-    auto diff = diff_image.mutable_unchecked<3>();
-
-    double total = 0.0;
-    for (auto i = 0; i < height; i++) {
-        for (auto j = 0; j < width; j++) {
-            for (auto k = 0; k < depth; k++) {
-                auto pixel_diff = static_cast<double>(expected(i, j, k)) -
-                                  static_cast<double>(actual(i, j, k));
-
-                total += pixel_diff*pixel_diff;
-
-                if (k != 3) { // Hard-code a fully solid alpha channel by omitting it.
-                    diff(i, j, k) = static_cast<unsigned char>(std::clamp(
-                        abs(pixel_diff) * 10, // Expand differences in luminance domain.
-                        0.0, 255.0));
-                }
+        if (PyArray_DIM(input_array, 2) == 4) {
+            switch (PyArray_TYPE(input_array)) {
+            case NPY_UINT8:
+            case NPY_INT8:
+                resample<agg::rgba8>(input_array, output_array, params);
+                break;
+            case NPY_UINT16:
+            case NPY_INT16:
+                resample<agg::rgba16>(input_array, output_array, params);
+                break;
+            case NPY_FLOAT32:
+                resample<agg::rgba32>(input_array, output_array, params);
+                break;
+            case NPY_FLOAT64:
+                resample<agg::rgba64>(input_array, output_array, params);
+                break;
+            default:
+                PyErr_SetString(
+                    PyExc_ValueError,
+                    "3-dimensional arrays must be of dtype unsigned byte, "
+                    "unsigned short, float32 or float64");
+                goto error;
             }
+        } else {
+            PyErr_Format(
+                PyExc_ValueError,
+                "If 3-dimensional, array must be RGBA.  Got %" NPY_INTP_FMT " planes.",
+                PyArray_DIM(input_array, 2));
+            goto error;
+        }
+    } else { // NDIM == 2
+        switch (PyArray_TYPE(input_array)) {
+        case NPY_DOUBLE:
+            resample<double>(input_array, output_array, params);
+            break;
+        case NPY_FLOAT:
+            resample<float>(input_array, output_array, params);
+            break;
+        case NPY_UINT8:
+        case NPY_INT8:
+            resample<unsigned char>(input_array, output_array, params);
+            break;
+        case NPY_UINT16:
+        case NPY_INT16:
+            resample<unsigned short>(input_array, output_array, params);
+            break;
+        default:
+            PyErr_SetString(PyExc_ValueError, "Unsupported dtype");
+            goto error;
         }
     }
-    total = total / (width * height * depth);
 
-    return py::make_tuple(sqrt(total), diff_image);
+    Py_DECREF(input_array);
+    Py_XDECREF(transform_mesh_array);
+    Py_RETURN_NONE;
+
+ error:
+    Py_XDECREF(input_array);
+    Py_XDECREF(transform_mesh_array);
+    return NULL;
 }
 
+static PyMethodDef module_functions[] = {
+    {"resample", (PyCFunction)image_resample, METH_VARARGS|METH_KEYWORDS, image_resample__doc__},
+    {NULL}
+};
 
-#ifdef PYBIND11_HAS_SUBINTERPRETER_SUPPORT
-PYBIND11_MODULE(_image, m,
-                py::mod_gil_not_used(), py::multiple_interpreters::per_interpreter_gil())
-#else
-PYBIND11_MODULE(_image, m, py::mod_gil_not_used())
-#endif
+static struct PyModuleDef moduledef = {
+    PyModuleDef_HEAD_INIT,
+    "_image",
+    NULL,
+    0,
+    module_functions,
+    NULL,
+    NULL,
+    NULL,
+    NULL
+};
+
+#pragma GCC visibility push(default)
+
+PyMODINIT_FUNC PyInit__image(void)
 {
-    py::native_enum<interpolation_e>(m, "_InterpolationType", "enum.Enum")
-        .value("NEAREST", NEAREST)
-        .value("BILINEAR", BILINEAR)
-        .value("BICUBIC", BICUBIC)
-        .value("SPLINE16", SPLINE16)
-        .value("SPLINE36", SPLINE36)
-        .value("HANNING", HANNING)
-        .value("HAMMING", HAMMING)
-        .value("HERMITE", HERMITE)
-        .value("KAISER", KAISER)
-        .value("QUADRIC", QUADRIC)
-        .value("CATROM", CATROM)
-        .value("GAUSSIAN", GAUSSIAN)
-        .value("BESSEL", BESSEL)
-        .value("MITCHELL", MITCHELL)
-        .value("SINC", SINC)
-        .value("LANCZOS", LANCZOS)
-        .value("BLACKMAN", BLACKMAN)
-        .export_values()
-        .finalize();
+    PyObject *m;
 
-    m.def("resample", &image_resample,
-        "input_array"_a,
-        "output_array"_a,
-        "transform"_a,
-        "interpolation"_a = interpolation_e::NEAREST,
-        "resample"_a = false,
-        "alpha"_a = 1,
-        "norm"_a = false,
-        "radius"_a = 1,
-        image_resample__doc__);
+    import_array();
 
-    m.def("calculate_rms_and_diff", &calculate_rms_and_diff,
-          "expected_image"_a, "actual_image"_a);
+    m = PyModule_Create(&moduledef);
+
+    if (m == NULL) {
+        return NULL;
+    }
+
+    if (PyModule_AddIntConstant(m, "NEAREST", NEAREST) ||
+        PyModule_AddIntConstant(m, "BILINEAR", BILINEAR) ||
+        PyModule_AddIntConstant(m, "BICUBIC", BICUBIC) ||
+        PyModule_AddIntConstant(m, "SPLINE16", SPLINE16) ||
+        PyModule_AddIntConstant(m, "SPLINE36", SPLINE36) ||
+        PyModule_AddIntConstant(m, "HANNING", HANNING) ||
+        PyModule_AddIntConstant(m, "HAMMING", HAMMING) ||
+        PyModule_AddIntConstant(m, "HERMITE", HERMITE) ||
+        PyModule_AddIntConstant(m, "KAISER", KAISER) ||
+        PyModule_AddIntConstant(m, "QUADRIC", QUADRIC) ||
+        PyModule_AddIntConstant(m, "CATROM", CATROM) ||
+        PyModule_AddIntConstant(m, "GAUSSIAN", GAUSSIAN) ||
+        PyModule_AddIntConstant(m, "BESSEL", BESSEL) ||
+        PyModule_AddIntConstant(m, "MITCHELL", MITCHELL) ||
+        PyModule_AddIntConstant(m, "SINC", SINC) ||
+        PyModule_AddIntConstant(m, "LANCZOS", LANCZOS) ||
+        PyModule_AddIntConstant(m, "BLACKMAN", BLACKMAN) ||
+        PyModule_AddIntConstant(m, "_n_interpolation", _n_interpolation)) {
+        Py_DECREF(m);
+        return NULL;
+    }
+
+    return m;
 }
+
+#pragma GCC visibility pop

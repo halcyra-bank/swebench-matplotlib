@@ -11,18 +11,11 @@
    :local:
    :backlinks: entry
 
-
 Animation
 =========
 
 The easiest way to make a live animation in Matplotlib is to use one of the
 `Animation` classes.
-
-.. seealso::
-   - :ref:`animations`
-
-.. inheritance-diagram:: matplotlib.animation.FuncAnimation matplotlib.animation.ArtistAnimation
-   :parts: 1
 
 .. autosummary::
    :toctree: _as_gen
@@ -39,8 +32,7 @@ to.  If you do not hold a reference to the `Animation` object, it (and
 hence the timers) will be garbage collected which will stop the
 animation.
 
-To save an animation use `Animation.save`, `Animation.to_html5_video`,
-or `Animation.to_jshtml`.
+To save an animation to disk use `Animation.save` or `Animation.to_html5_video`
 
 See :ref:`ani_writer_classes` below for details about what movie formats are
 supported.
@@ -54,9 +46,9 @@ supported.
 The inner workings of `FuncAnimation` is more-or-less::
 
   for d in frames:
-      artists = func(d, *fargs)
-      fig.canvas.draw_idle()
-      fig.canvas.start_event_loop(interval)
+     artists = func(d, *fargs)
+     fig.canvas.draw_idle()
+     fig.canvas.start_event_loop(interval)
 
 with details to handle 'blitting' (to dramatically improve the live
 performance), to be non-blocking, not repeatedly start/stop the GUI
@@ -100,18 +92,13 @@ this hopefully minimalist example gives a sense of how ``init_func``
 and ``func`` are used inside of `FuncAnimation` and the theory of how
 'blitting' works.
 
-.. note::
-
-    The zorder of artists is not taken into account when 'blitting'
-    because the 'blitted' artists are always drawn on top.
-
 The expected signature on ``func`` and ``init_func`` is very simple to
 keep `FuncAnimation` out of your book keeping and plotting logic, but
 this means that the callable objects you pass in must know what
 artists they should be working on.  There are several approaches to
 handling this, of varying complexity and encapsulation.  The simplest
 approach, which works quite well in the case of a script, is to define the
-artist at a global scope and let Python sort things out.  For example::
+artist at a global scope and let Python sort things out.  For example ::
 
    import numpy as np
    import matplotlib.pyplot as plt
@@ -119,7 +106,7 @@ artist at a global scope and let Python sort things out.  For example::
 
    fig, ax = plt.subplots()
    xdata, ydata = [], []
-   ln, = ax.plot([], [], 'ro')
+   ln, = plt.plot([], [], 'ro')
 
    def init():
        ax.set_xlim(0, 2*np.pi)
@@ -136,65 +123,39 @@ artist at a global scope and let Python sort things out.  For example::
                        init_func=init, blit=True)
    plt.show()
 
-The second method is to use `functools.partial` to pass arguments to the
-function::
-
-   import numpy as np
-   import matplotlib.pyplot as plt
-   from matplotlib.animation import FuncAnimation
-   from functools import partial
-
-   fig, ax = plt.subplots()
-   line1, = ax.plot([], [], 'ro')
-
-   def init():
-       ax.set_xlim(0, 2*np.pi)
-       ax.set_ylim(-1, 1)
-       return line1,
-
-   def update(frame, ln, x, y):
-       x.append(frame)
-       y.append(np.sin(frame))
-       ln.set_data(x, y)
-       return ln,
-
-   ani = FuncAnimation(
-       fig, partial(update, ln=line1, x=[], y=[]),
-       frames=np.linspace(0, 2*np.pi, 128),
-       init_func=init, blit=True)
-
-   plt.show()
-
-A third method is to use closures to build up the required
+The second method is to use `functools.partial` to 'bind' artists to
+function.  A third method is to use closures to build up the required
 artists and functions.  A fourth method is to create a class.
 
 Examples
-^^^^^^^^
+~~~~~~~~
 
-* :doc:`../gallery/animation/animate_decay`
-* :doc:`../gallery/animation/bayes_update`
-* :doc:`../gallery/animation/double_pendulum`
-* :doc:`../gallery/animation/animated_histogram`
-* :doc:`../gallery/animation/rain`
-* :doc:`../gallery/animation/random_walk`
-* :doc:`../gallery/animation/simple_anim`
-* :doc:`../gallery/animation/strip_chart`
-* :doc:`../gallery/animation/unchained`
+.. toctree::
+   :maxdepth: 1
+
+   ../gallery/animation/animate_decay
+   ../gallery/animation/bayes_update
+   ../gallery/animation/double_pendulum
+   ../gallery/animation/animated_histogram
+   ../gallery/animation/rain
+   ../gallery/animation/random_walk
+   ../gallery/animation/simple_anim
+   ../gallery/animation/strip_chart
+   ../gallery/animation/unchained
 
 ``ArtistAnimation``
 -------------------
 
 Examples
-^^^^^^^^
+~~~~~~~~
 
-* :doc:`../gallery/animation/dynamic_image`
+.. toctree::
+   :maxdepth: 1
+
+   ../gallery/animation/dynamic_image
 
 Writer Classes
 ==============
-
-.. inheritance-diagram:: matplotlib.animation.FFMpegFileWriter matplotlib.animation.FFMpegWriter matplotlib.animation.ImageMagickFileWriter matplotlib.animation.ImageMagickWriter matplotlib.animation.PillowWriter matplotlib.animation.HTMLWriter
-   :top-classes: matplotlib.animation.AbstractMovieWriter
-   :parts: 1
 
 The provided writers fall into a few broad categories.
 
@@ -237,18 +198,16 @@ debug.
    FFMpegFileWriter
    ImageMagickFileWriter
 
-The writer classes provide a way to grab sequential frames from the same
-underlying `~matplotlib.figure.Figure`.  They all provide three methods that
-must be called in sequence:
+Fundamentally, a `MovieWriter` provides a way to grab sequential frames
+from the same underlying `~matplotlib.figure.Figure` object.  The base
+class `MovieWriter` implements 3 methods and a context manager.  The
+only difference between the pipe-based and file-based writers is in the
+arguments to their respective ``setup`` methods.
 
-- `~.AbstractMovieWriter.setup` prepares the writer (e.g. opening a pipe).
-  Pipe-based and file-based writers take different arguments to ``setup()``.
-- `~.AbstractMovieWriter.grab_frame` can then be called as often as
-  needed to capture a single frame at a time
-- `~.AbstractMovieWriter.finish` finalizes the movie and writes the output
-  file to disk.
-
-Example::
+The ``setup()`` method is used to prepare the writer (possibly opening
+a pipe), successive calls to ``grab_frame()`` capture a single frame
+at a time and ``finish()`` finalizes the movie and writes the output
+file to disk.  For example ::
 
    moviewriter = MovieWriter(...)
    moviewriter.setup(fig, 'my_movie.ext', dpi=100)
@@ -258,19 +217,22 @@ Example::
    moviewriter.finish()
 
 If using the writer classes directly (not through `Animation.save`), it is
-strongly encouraged to use the `~.AbstractMovieWriter.saving` context manager::
+strongly encouraged to use the `~MovieWriter.saving` context manager ::
 
   with moviewriter.saving(fig, 'myfile.mp4', dpi=100):
       for j in range(n):
           update_figure(j)
           moviewriter.grab_frame()
 
-to ensure that setup and cleanup are performed as necessary.
+to ensures that setup and cleanup are performed as necessary.
 
 Examples
 --------
 
-* :doc:`../gallery/animation/frame_grabbing_sgskip`
+.. toctree::
+   :maxdepth: 1
+
+   ../gallery/animation/frame_grabbing_sgskip
 
 .. _ani_writer_classes:
 
@@ -325,3 +287,14 @@ and mixins
 are provided.
 
 See the source code for how to easily implement new `MovieWriter` classes.
+
+Inheritance Diagrams
+====================
+
+.. inheritance-diagram:: matplotlib.animation.FuncAnimation matplotlib.animation.ArtistAnimation
+   :private-bases:
+   :parts: 1
+
+.. inheritance-diagram:: matplotlib.animation.FFMpegFileWriter matplotlib.animation.FFMpegWriter matplotlib.animation.ImageMagickFileWriter matplotlib.animation.ImageMagickWriter
+   :private-bases:
+   :parts: 1

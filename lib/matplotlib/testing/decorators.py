@@ -2,11 +2,11 @@ import contextlib
 import functools
 import inspect
 import os
-from platform import uname
 from pathlib import Path
 import shutil
 import string
 import sys
+import unittest
 import warnings
 
 from packaging.version import parse as parse_version
@@ -14,9 +14,11 @@ from packaging.version import parse as parse_version
 import matplotlib.style
 import matplotlib.units
 import matplotlib.testing
-from matplotlib import _api, _pylab_helpers, cbook, ft2font, pyplot as plt, ticker
-from matplotlib.figure import Figure
-from .compare import _check_comparable_format, compare_images, make_test_filename
+from matplotlib import cbook
+from matplotlib import ft2font
+from matplotlib import pyplot as plt
+from matplotlib import ticker
+from .compare import comparable_formats, compare_images, make_test_filename
 from .exceptions import ImageComparisonFailure
 
 
@@ -32,7 +34,59 @@ def _cleanup_cm():
         plt.close("all")
 
 
-def _check_freetype_version(ver):
+class CleanupTestCase(unittest.TestCase):
+    """A wrapper for unittest.TestCase that includes cleanup operations."""
+    @classmethod
+    def setUpClass(cls):
+        cls._cm = _cleanup_cm().__enter__()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._cm.__exit__(None, None, None)
+
+
+def cleanup(style=None):
+    """
+    A decorator to ensure that any global state is reset before
+    running a test.
+
+    Parameters
+    ----------
+    style : str, dict, or list, optional
+        The style(s) to apply.  Defaults to ``["classic",
+        "_classic_test_patch"]``.
+    """
+
+    # If cleanup is used without arguments, *style* will be a callable, and we
+    # pass it directly to the wrapper generator.  If cleanup if called with an
+    # argument, it is a string naming a style, and the function will be passed
+    # as an argument to what we return.  This is a confusing, but somewhat
+    # standard, pattern for writing a decorator with optional arguments.
+
+    def make_cleanup(func):
+        if inspect.isgeneratorfunction(func):
+            @functools.wraps(func)
+            def wrapped_callable(*args, **kwargs):
+                with _cleanup_cm(), matplotlib.style.context(style):
+                    yield from func(*args, **kwargs)
+        else:
+            @functools.wraps(func)
+            def wrapped_callable(*args, **kwargs):
+                with _cleanup_cm(), matplotlib.style.context(style):
+                    func(*args, **kwargs)
+
+        return wrapped_callable
+
+    if callable(style):
+        result = make_cleanup(style)
+        # Default of mpl_test_settings fixture and image_comparison too.
+        style = ["classic", "_classic_test_patch"]
+        return result
+    else:
+        return make_cleanup
+
+
+def check_freetype_version(ver):
     if ver is None:
         return True
 
@@ -47,7 +101,7 @@ def _check_freetype_version(ver):
 def _checked_on_freetype_version(required_freetype_version):
     import pytest
     return pytest.mark.xfail(
-        not _check_freetype_version(required_freetype_version),
+        not check_freetype_version(required_freetype_version),
         reason=f"Mismatched version of freetype. "
                f"Test requires '{required_freetype_version}', "
                f"you have '{ft2font.__freetype_version__}'",
@@ -73,29 +127,6 @@ def remove_ticks_and_titles(figure):
             remove_ticks(child)
     for ax in figure.get_axes():
         remove_ticks(ax)
-
-
-@contextlib.contextmanager
-def _collect_new_figures():
-    """
-    After::
-
-        with _collect_new_figures() as figs:
-            some_code()
-
-    the list *figs* contains the figures that have been created during the
-    execution of ``some_code``, sorted by figure number.
-    """
-    managers = _pylab_helpers.Gcf.figs
-    preexisting = [manager for manager in managers.values()]
-    new_figs = []
-    try:
-        yield new_figs
-    finally:
-        new_managers = sorted([manager for manager in managers.values()
-                               if manager not in preexisting],
-                              key=lambda manager: manager.num)
-        new_figs[:] = [manager.canvas.figure for manager in new_managers]
 
 
 def _raise_on_image_difference(expected, actual, tol):
@@ -137,10 +168,6 @@ class _ImageComparisonBase:
             with contextlib.suppress(OSError):
                 os.remove(expected_fname)
             try:
-                if 'microsoft' in uname().release.lower():
-                    raise OSError  # On WSL, symlink breaks silently
-                if sys.platform == 'emscripten':
-                    raise OSError
                 os.symlink(orig_expected_path, expected_fname)
             except OSError:  # On Windows, symlink *may* be unavailable.
                 shutil.copyfile(orig_expected_path, expected_fname)
@@ -151,8 +178,10 @@ class _ImageComparisonBase:
                 f"{orig_expected_path}") from err
         return expected_fname
 
-    def compare(self, fig, baseline, extension, *, _lock=False):
+    def compare(self, idx, baseline, extension, *, _lock=False):
         __tracebackhide__ = True
+        fignum = plt.get_fignums()[idx]
+        fig = plt.figure(fignum)
 
         if self.remove_text:
             remove_ticks_and_titles(fig)
@@ -167,12 +196,7 @@ class _ImageComparisonBase:
         lock = (cbook._lock_path(actual_path)
                 if _lock else contextlib.nullcontext())
         with lock:
-            try:
-                fig.savefig(actual_path, **kwargs)
-            finally:
-                # Matplotlib has an autouse fixture to close figures, but this
-                # makes things more convenient for third-party users.
-                plt.close(fig)
+            fig.savefig(actual_path, **kwargs)
             expected_path = self.copy_baseline(baseline, extension)
             _raise_on_image_difference(expected_path, actual_path, self.tol)
 
@@ -205,14 +229,13 @@ def _pytest_image_comparison(baseline_images, extensions, tol,
             if 'request' in old_sig.parameters:
                 kwargs['request'] = request
 
-            _check_comparable_format(extension)
+            if extension not in comparable_formats():
+                pytest.skip(f"Cannot compare {extension} files on this system")
 
             img = _ImageComparisonBase(func, tol=tol, remove_text=remove_text,
                                        savefig_kwargs=savefig_kwargs)
             matplotlib.testing.set_font_settings_for_testing()
-
-            with _collect_new_figures() as figs:
-                func(*args, **kwargs)
+            func(*args, **kwargs)
 
             # If the test is parametrized in any way other than applied via
             # this decorator, then we need to use a lock to prevent two
@@ -229,11 +252,11 @@ def _pytest_image_comparison(baseline_images, extensions, tol,
                 our_baseline_images = request.getfixturevalue(
                     'baseline_images')
 
-            assert len(figs) == len(our_baseline_images), (
-                f"Test generated {len(figs)} images but there are "
-                f"{len(our_baseline_images)} baseline images")
-            for fig, baseline in zip(figs, our_baseline_images):
-                img.compare(fig, baseline, extension, _lock=needs_lock)
+            assert len(plt.get_fignums()) == len(our_baseline_images), (
+                "Test generated {} images but there are {} baseline images"
+                .format(len(plt.get_fignums()), len(our_baseline_images)))
+            for idx, baseline in enumerate(our_baseline_images):
+                img.compare(idx, baseline, extension, _lock=needs_lock)
 
         parameters = list(old_sig.parameters.values())
         if 'extension' not in old_sig.parameters:
@@ -256,10 +279,11 @@ def _pytest_image_comparison(baseline_images, extensions, tol,
 def image_comparison(baseline_images, extensions=None, tol=0,
                      freetype_version=None, remove_text=False,
                      savefig_kwarg=None,
-                     style=None):
+                     # Default of mpl_test_settings fixture and cleanup too.
+                     style=("classic", "_classic_test_patch")):
     """
     Compare images generated by the test with those specified in
-    *baseline_images*, which must correspond, else an `.ImageComparisonFailure`
+    *baseline_images*, which must correspond, else an `ImageComparisonFailure`
     exception will be raised.
 
     Parameters
@@ -275,7 +299,7 @@ def image_comparison(baseline_images, extensions=None, tol=0,
     extensions : None or list of str
         The list of extensions to test, e.g. ``['png', 'pdf']``.
 
-        If *None*, defaults to: png, pdf, and svg.
+        If *None*, defaults to all supported extensions: png, pdf, and svg.
 
         When testing a single extension, it can be directly included in the
         names passed to *baseline_images*.  In that case, *extensions* must not
@@ -308,13 +332,9 @@ def image_comparison(baseline_images, extensions=None, tol=0,
         Optional arguments that are passed to the savefig method.
 
     style : str, dict, or list
-        The style(s) to apply to the image test. The test itself can also apply
-        additional styles if desired.
-
-        .. versionchanged:: 3.11
-            This defaults to ``['classic', '_classic_test_patch']``, but will be
-            changing to ``'mpl20'`` as of Matplotlib 3.13. A warning is raised if not
-            explicitly passed.
+        The optional style(s) to apply to the image test. The test itself
+        can also apply additional styles if desired. Defaults to ``["classic",
+        "_classic_test_patch"]``.
     """
 
     if baseline_images is not None:
@@ -338,12 +358,6 @@ def image_comparison(baseline_images, extensions=None, tol=0,
         extensions = ['png', 'pdf', 'svg']
     if savefig_kwarg is None:
         savefig_kwarg = dict()  # default no kwargs to savefig
-    if style is None:
-        _api.warn_external(
-            'The default for the style parameter of image_comparsion() will be '
-            'changing to "mpl20" in Matplotlib 3.13; explicitly pass style to continue '
-            'working as before and suppress this warning.')
-        style = ('classic', '_classic_test_patch')
     if sys.maxsize <= 2**32:
         tol += 0.06
     return _pytest_image_comparison(
@@ -352,7 +366,7 @@ def image_comparison(baseline_images, extensions=None, tol=0,
         savefig_kwargs=savefig_kwarg, style=style)
 
 
-def check_figures_equal(*, extensions=("png", ), tol=0):
+def check_figures_equal(*, extensions=("png", "pdf", "svg"), tol=0):
     """
     Decorator for test cases that generate and compare two figures.
 
@@ -365,13 +379,8 @@ def check_figures_equal(*, extensions=("png", ), tol=0):
 
     Parameters
     ----------
-    extensions : list, default: ["png"]
-        The extensions to test. Supported extensions are "png", "pdf", "svg".
-
-        Testing with the one default extension is sufficient if the output is not
-        format dependent, e.g. if you test that a ``bar()`` plot yields the same
-        result as some manually placed Rectangles. You should use all extensions
-        if a renderer property is involved, e.g. correct alpha blending.
+    extensions : list, default: ["png", "pdf", "svg"]
+        The extensions to test.
     tol : float
         The RMS threshold above which the test is considered failed.
 
@@ -403,7 +412,7 @@ def check_figures_equal(*, extensions=("png", ), tol=0):
 
         if not {"fig_test", "fig_ref"}.issubset(old_sig.parameters):
             raise ValueError("The decorated function must have at least the "
-                             "parameters 'fig_test' and 'fig_ref', but your "
+                             "parameters 'fig_ref' and 'fig_test', but your "
                              f"function has the signature {old_sig}")
 
         @pytest.mark.parametrize("ext", extensions)
@@ -415,21 +424,29 @@ def check_figures_equal(*, extensions=("png", ), tol=0):
 
             file_name = "".join(c for c in request.node.name
                                 if c in ALLOWED_CHARS)
-            fig_test = Figure()
-            fig_ref = Figure()
-            func(*args, fig_test=fig_test, fig_ref=fig_ref, **kwargs)
-            if len(fig_test.get_children()) == 1 and len(fig_ref.get_children()) == 1:
-                # no artists have been added. The only child is fig.patch.
-                raise RuntimeError("Both figures are empty.  Make sure you are "
-                                   "plotting to fig_test or fig_ref.")
-
-            test_image_path = result_dir / (file_name + "." + ext)
-            ref_image_path = result_dir / (file_name + "-expected." + ext)
-            fig_test.savefig(test_image_path)
-            fig_ref.savefig(ref_image_path)
-            _raise_on_image_difference(
-                ref_image_path, test_image_path, tol=tol
-            )
+            try:
+                fig_test = plt.figure("test")
+                fig_ref = plt.figure("reference")
+                # Keep track of number of open figures, to make sure test
+                # doesn't create any new ones
+                n_figs = len(plt.get_fignums())
+                func(*args, fig_test=fig_test, fig_ref=fig_ref, **kwargs)
+                if len(plt.get_fignums()) > n_figs:
+                    raise RuntimeError('Number of open figures changed during '
+                                       'test. Make sure you are plotting to '
+                                       'fig_test or fig_ref, or if this is '
+                                       'deliberate explicitly close the '
+                                       'new figure(s) inside the test.')
+                test_image_path = result_dir / (file_name + "." + ext)
+                ref_image_path = result_dir / (file_name + "-expected." + ext)
+                fig_test.savefig(test_image_path)
+                fig_ref.savefig(ref_image_path)
+                _raise_on_image_difference(
+                    ref_image_path, test_image_path, tol=tol
+                )
+            finally:
+                plt.close(fig_test)
+                plt.close(fig_ref)
 
         parameters = [
             param
@@ -462,7 +479,7 @@ def _image_directories(func):
     ``$(pwd)/result_images/test_baz``.  The result directory is created if it
     doesn't exist.
     """
-    module_path = Path(inspect.getfile(func))
+    module_path = Path(sys.modules[func.__module__].__file__)
     baseline_dir = module_path.parent / "baseline_images" / module_path.stem
     result_dir = Path().resolve() / "result_images" / module_path.stem
     result_dir.mkdir(parents=True, exist_ok=True)

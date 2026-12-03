@@ -1,6 +1,6 @@
-*************************************
-``matplotlib.backends.backend_nbagg``
-*************************************
+
+:mod:`matplotlib.backends.backend_nbagg`
+========================================
 
 .. automodule:: matplotlib.backends.backend_nbagg
    :members:

@@ -1,6 +1,6 @@
-**********************************
-``matplotlib.backends.backend_ps``
-**********************************
+
+:mod:`matplotlib.backends.backend_ps`
+=====================================
 
 .. automodule:: matplotlib.backends.backend_ps
    :members:

@@ -1,5 +1,5 @@
-API Changes in 1.5.2
-====================
+Changes in 1.5.2
+================
 
 
 Default Behavior Changes

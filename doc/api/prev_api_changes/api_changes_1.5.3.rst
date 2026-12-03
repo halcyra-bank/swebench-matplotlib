@@ -1,5 +1,5 @@
-API Changes in 1.5.3
-====================
+Changes in 1.5.3
+================
 
 ``ax.plot(..., marker=None)`` gives default marker
 --------------------------------------------------

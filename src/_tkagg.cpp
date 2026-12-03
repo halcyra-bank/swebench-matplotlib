@@ -7,34 +7,10 @@
 // and methods of operation are now quite different.  Because our review of
 // the codebase showed that all the code that came from PIL was removed or
 // rewritten, we have removed the PIL licensing information.  If you want PIL,
-// you can get it at https://python-pillow.github.io
+// you can get it at https://python-pillow.org/
 
+#define PY_SSIZE_T_CLEAN
 #include <Python.h>
-#include <new>
-#include <stdexcept>
-#include <string>
-#include <tuple>
-
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-// Windows 8.1
-#define WINVER 0x0603
-#if defined(_WIN32_WINNT)
-#if _WIN32_WINNT < WINVER
-#undef _WIN32_WINNT
-#define _WIN32_WINNT WINVER
-#endif
-#else
-#define _WIN32_WINNT WINVER
-#endif
-#endif
-
-#include <pybind11/pybind11.h>
-#include <pybind11/numpy.h>
-#include "mplutils.h"
-
-namespace py = pybind11;
-using namespace pybind11::literals;
 
 #ifdef _WIN32
 #define WIN32_DLL
@@ -43,112 +19,86 @@ using namespace pybind11::literals;
 /*
  * Unfortunately cygwin's libdl inherits restrictions from the underlying
  * Windows OS, at least currently. Therefore, a symbol may be loaded from a
- * module by dlsym() only if it is really located in the given module,
+ * module by dlsym() only if it is really located in the given modile,
  * dependencies are not included. So we have to use native WinAPI on Cygwin
  * also.
  */
 #define WIN32_DLL
-static inline PyObject *PyErr_SetFromWindowsErr(int ierr) {
-    PyErr_SetString(PyExc_OSError, "Call to EnumProcessModules failed");
-    return NULL;
-}
 #endif
 
 #ifdef WIN32_DLL
-#include <vector>
-
+#include <string>
 #include <windows.h>
 #include <commctrl.h>
 #define PSAPI_VERSION 1
 #include <psapi.h>  // Must be linked with 'psapi' library
 #define dlsym GetProcAddress
-#define UNUSED_ON_NON_WINDOWS(x) x
-// Check for old headers that do not defined HiDPI functions and constants.
-#if defined(__MINGW64_VERSION_MAJOR)
-static_assert(__MINGW64_VERSION_MAJOR >= 6,
-              "mingw-w64-x86_64-headers >= 6 are required when compiling with MinGW");
-#endif
 #else
 #include <dlfcn.h>
-#define UNUSED_ON_NON_WINDOWS Py_UNUSED
 #endif
 
 // Include our own excerpts from the Tcl / Tk headers
 #include "_tkmini.h"
 
-template <class T>
-static T
-convert_voidptr(const py::object &obj)
+static int convert_voidptr(PyObject *obj, void *p)
 {
-    auto result = static_cast<T>(PyLong_AsVoidPtr(obj.ptr()));
-    if (PyErr_Occurred()) {
-        throw py::error_already_set();
-    }
-    return result;
+    void **val = (void **)p;
+    *val = PyLong_AsVoidPtr(obj);
+    return *val != NULL ? 1 : !PyErr_Occurred();
 }
 
 // Global vars for Tk functions.  We load these symbols from the tkinter
 // extension module or loaded Tk libraries at run-time.
 static Tk_FindPhoto_t TK_FIND_PHOTO;
-static Tk_PhotoPutBlock_t TK_PHOTO_PUT_BLOCK;
+static Tk_PhotoPutBlock_NoComposite_t TK_PHOTO_PUT_BLOCK_NO_COMPOSITE;
+#ifdef WIN32_DLL
 // Global vars for Tcl functions.  We load these symbols from the tkinter
 // extension module or loaded Tcl libraries at run-time.
 static Tcl_SetVar_t TCL_SETVAR;
-static Tcl_SetVar2_t TCL_SETVAR2;
+#endif
 
-static void
-mpl_tk_blit(py::object interp_obj, const char *photo_name,
-            py::array_t<unsigned char> data, int comp_rule,
-            std::tuple<int, int, int, int> offset, std::tuple<int, int, int, int> bbox)
+static PyObject *mpl_tk_blit(PyObject *self, PyObject *args)
 {
-    auto interp = convert_voidptr<Tcl_Interp *>(interp_obj);
-
-    Tk_PhotoHandle photo;
-    if (!(photo = TK_FIND_PHOTO(interp, photo_name))) {
-        throw py::value_error("Failed to extract Tk_PhotoHandle");
-    }
-
-    auto data_ptr = data.mutable_unchecked<3>();  // Checks ndim and writeable flag.
-    if (data.shape(2) != 4) {
-        throw py::value_error(mpl::format(
-            "Data pointer must be RGBA; last dimension is {}, not 4", data.shape(2)));
-    }
-    if (data.shape(0) > INT_MAX) {  // Limited by Tk_PhotoPutBlock argument type.
-        throw std::range_error(mpl::format(
-            "Height ({}) exceeds maximum allowable size ({})",
-            data.shape(0), INT_MAX));
-    }
-    if (data.shape(1) > INT_MAX / 4) {  // Limited by Tk_PhotoImageBlock.pitch field.
-        throw std::range_error(mpl::format(
-            "Width ({}) exceeds maximum allowable size ({})",
-            data.shape(1), INT_MAX / 4));
-    }
-    const auto height = static_cast<int>(data.shape(0));
-    const auto width = static_cast<int>(data.shape(1));
+    Tcl_Interp *interp;
+    char const *photo_name;
+    int height, width;
+    unsigned char *data_ptr;
+    int o0, o1, o2, o3;
     int x1, x2, y1, y2;
-    std::tie(x1, x2, y1, y2) = bbox;
-    if (0 > y1 || y1 > y2 || y2 > height || 0 > x1 || x1 > x2 || x2 > width) {
-        throw py::value_error("Attempting to draw out of bounds");
+    Tk_PhotoHandle photo;
+    Tk_PhotoImageBlock block;
+    if (!PyArg_ParseTuple(args, "O&s(iiO&)(iiii)(iiii):blit",
+                          convert_voidptr, &interp, &photo_name,
+                          &height, &width, convert_voidptr, &data_ptr,
+                          &o0, &o1, &o2, &o3,
+                          &x1, &x2, &y1, &y2)) {
+        goto exit;
     }
-    if (comp_rule != TK_PHOTO_COMPOSITE_OVERLAY && comp_rule != TK_PHOTO_COMPOSITE_SET) {
-        throw py::value_error("Invalid comp_rule argument");
+    if (!(photo = TK_FIND_PHOTO(interp, photo_name))) {
+        PyErr_SetString(PyExc_ValueError, "Failed to extract Tk_PhotoHandle");
+        goto exit;
+    }
+    if (0 > y1 || y1 > y2 || y2 > height || 0 > x1 || x1 > x2 || x2 > width) {
+        PyErr_SetString(PyExc_ValueError, "Attempting to draw out of bounds");
+        goto exit;
     }
 
-    int put_retval;
-    Tk_PhotoImageBlock block;
-    block.pixelPtr = data_ptr.mutable_data(height - y2, x1, 0);
+    block.pixelPtr = data_ptr + 4 * ((height - y2) * width + x1);
     block.width = x2 - x1;
     block.height = y2 - y1;
     block.pitch = 4 * width;
     block.pixelSize = 4;
-    std::tie(block.offset[0], block.offset[1], block.offset[2], block.offset[3]) = offset;
-    {
-        py::gil_scoped_release release;
-        put_retval = TK_PHOTO_PUT_BLOCK(
-            interp, photo, &block, x1, height - y2, x2 - x1, y2 - y1, comp_rule);
-    }
-    if (put_retval == TCL_ERROR) {
-        throw std::bad_alloc();
+    block.offset[0] = o0;
+    block.offset[1] = o1;
+    block.offset[2] = o2;
+    block.offset[3] = o3;
+    TK_PHOTO_PUT_BLOCK_NO_COMPOSITE(
+        photo, &block, x1, height - y2, x2 - x1, y2 - y1);
+exit:
+    if (PyErr_Occurred()) {
+        return NULL;
+    } else {
+        Py_RETURN_NONE;
     }
 }
 
@@ -175,15 +125,7 @@ DpiSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam,
             std::string dpi = std::to_string(LOWORD(wParam));
 
             Tcl_Interp* interp = (Tcl_Interp*)dwRefData;
-            if (TCL_SETVAR) {
-                TCL_SETVAR(interp, var_name.c_str(), dpi.c_str(), 0);
-            } else if (TCL_SETVAR2) {
-                TCL_SETVAR2(interp, var_name.c_str(), NULL, dpi.c_str(), 0);
-            } else {
-                // This should be prevented at import time, and therefore unreachable.
-                // But defensively throw just in case.
-                throw std::runtime_error("Unable to call Tcl_SetVar or Tcl_SetVar2");
-            }
+            TCL_SETVAR(interp, var_name.c_str(), dpi.c_str(), 0);
         }
         return 0;
     case WM_NCDESTROY:
@@ -195,13 +137,27 @@ DpiSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam,
 }
 #endif
 
-static py::object
-mpl_tk_enable_dpi_awareness(py::object UNUSED_ON_NON_WINDOWS(frame_handle_obj),
-                            py::object UNUSED_ON_NON_WINDOWS(interp_obj))
+static PyObject*
+mpl_tk_enable_dpi_awareness(PyObject* self, PyObject*const* args,
+                            Py_ssize_t nargs)
 {
+    if (nargs != 2) {
+        return PyErr_Format(PyExc_TypeError,
+                            "enable_dpi_awareness() takes 2 positional "
+                            "arguments but %zd were given",
+                            nargs);
+    }
+
 #ifdef WIN32_DLL
-    auto frame_handle = convert_voidptr<HWND>(frame_handle_obj);
-    auto interp = convert_voidptr<Tcl_Interp *>(interp_obj);
+    HWND frame_handle = NULL;
+    Tcl_Interp *interp = NULL;
+
+    if (!convert_voidptr(args[0], &frame_handle)) {
+        return NULL;
+    }
+    if (!convert_voidptr(args[1], &interp)) {
+        return NULL;
+    }
 
 #ifdef _DPI_AWARENESS_CONTEXTS_
     HMODULE user32 = LoadLibrary("user32.dll");
@@ -212,7 +168,7 @@ mpl_tk_enable_dpi_awareness(py::object UNUSED_ON_NON_WINDOWS(frame_handle_obj),
             user32, "GetWindowDpiAwarenessContext");
     if (GetWindowDpiAwarenessContextPtr == NULL) {
         FreeLibrary(user32);
-        return py::cast(false);
+        Py_RETURN_FALSE;
     }
 
     typedef BOOL (WINAPI *AreDpiAwarenessContextsEqual_t)(DPI_AWARENESS_CONTEXT,
@@ -222,7 +178,7 @@ mpl_tk_enable_dpi_awareness(py::object UNUSED_ON_NON_WINDOWS(frame_handle_obj),
             user32, "AreDpiAwarenessContextsEqual");
     if (AreDpiAwarenessContextsEqualPtr == NULL) {
         FreeLibrary(user32);
-        return py::cast(false);
+        Py_RETURN_FALSE;
     }
 
     DPI_AWARENESS_CONTEXT ctx = GetWindowDpiAwarenessContextPtr(frame_handle);
@@ -239,36 +195,44 @@ mpl_tk_enable_dpi_awareness(py::object UNUSED_ON_NON_WINDOWS(frame_handle_obj),
         SetWindowSubclass(frame_handle, DpiSubclassProc, 0, (DWORD_PTR)interp);
     }
     FreeLibrary(user32);
-    return py::cast(per_monitor);
+    return PyBool_FromLong(per_monitor);
 #endif
 #endif
 
-    return py::none();
+    Py_RETURN_NONE;
 }
+
+static PyMethodDef functions[] = {
+    { "blit", (PyCFunction)mpl_tk_blit, METH_VARARGS },
+    { "enable_dpi_awareness", (PyCFunction)mpl_tk_enable_dpi_awareness,
+      METH_FASTCALL },
+    { NULL, NULL } /* sentinel */
+};
 
 // Functions to fill global Tcl/Tk function pointers by dynamic loading.
 
 template <class T>
-bool load_tcl_tk(T lib)
+int load_tk(T lib)
 {
-    // Try to fill Tcl/Tk global vars with function pointers.  Return whether
-    // all of them have been filled.
-    if (auto ptr = dlsym(lib, "Tcl_SetVar")) {
-        TCL_SETVAR = (Tcl_SetVar_t)ptr;
-    }
-    if (auto ptr = dlsym(lib, "Tcl_SetVar2")) {
-        TCL_SETVAR2 = (Tcl_SetVar2_t)ptr;
-    }
-    if (auto ptr = dlsym(lib, "Tk_FindPhoto")) {
-        TK_FIND_PHOTO = (Tk_FindPhoto_t)ptr;
-    }
-    if (auto ptr = dlsym(lib, "Tk_PhotoPutBlock")) {
-        TK_PHOTO_PUT_BLOCK = (Tk_PhotoPutBlock_t)ptr;
-    }
-    return (TCL_SETVAR || TCL_SETVAR2) && TK_FIND_PHOTO && TK_PHOTO_PUT_BLOCK;
+    // Try to fill Tk global vars with function pointers. Return the number of
+    // functions found.
+    return
+        !!(TK_FIND_PHOTO =
+            (Tk_FindPhoto_t)dlsym(lib, "Tk_FindPhoto")) +
+        !!(TK_PHOTO_PUT_BLOCK_NO_COMPOSITE =
+            (Tk_PhotoPutBlock_NoComposite_t)dlsym(lib, "Tk_PhotoPutBlock_NoComposite"));
 }
 
 #ifdef WIN32_DLL
+
+template <class T>
+int load_tcl(T lib)
+{
+    // Try to fill Tcl global vars with function pointers. Return the number of
+    // functions found.
+    return
+        !!(TCL_SETVAR = (Tcl_SetVar_t)dlsym(lib, "Tcl_SetVar"));
+}
 
 /* On Windows, we can't load the tkinter module to get the Tcl/Tk symbols,
  * because Windows does not load symbols into the library name-space of
@@ -277,24 +241,25 @@ bool load_tcl_tk(T lib)
  * names.
  */
 
-static void
-load_tkinter_funcs()
+void load_tkinter_funcs(void)
 {
-    HANDLE process = GetCurrentProcess();  // Pseudo-handle, doesn't need closing.
-    DWORD size;
-    if (!EnumProcessModules(process, NULL, 0, &size)) {
-        PyErr_SetFromWindowsErr(0);
-        throw py::error_already_set();
-    }
-    auto count = size / sizeof(HMODULE);
-    auto modules = std::vector<HMODULE>(count);
-    if (!EnumProcessModules(process, modules.data(), size, &size)) {
-        PyErr_SetFromWindowsErr(0);
-        throw py::error_already_set();
-    }
-    for (auto mod: modules) {
-        if (load_tcl_tk(mod)) {
-            return;
+    // Load Tcl/Tk functions by searching all modules in current process.
+    HMODULE hMods[1024];
+    HANDLE hProcess;
+    DWORD cbNeeded;
+    unsigned int i;
+    bool tcl_ok = false, tk_ok = false;
+    // Returns pseudo-handle that does not need to be closed
+    hProcess = GetCurrentProcess();
+    // Iterate through modules in this process looking for Tcl/Tk names.
+    if (EnumProcessModules(hProcess, hMods, sizeof(hMods), &cbNeeded)) {
+        for (i = 0; i < (cbNeeded / sizeof(HMODULE)); i++) {
+            if (!tcl_ok) {
+                tcl_ok = load_tcl(hMods[i]);
+            }
+            if (!tk_ok) {
+                tk_ok = load_tk(hMods[i]);
+            }
         }
     }
 }
@@ -307,68 +272,80 @@ load_tkinter_funcs()
  * dynamic library (module).
  */
 
-static void
-load_tkinter_funcs()
+void load_tkinter_funcs(void)
 {
     // Load tkinter global funcs from tkinter compiled module.
+    void *main_program = NULL, *tkinter_lib = NULL;
+    PyObject *module = NULL, *py_path = NULL, *py_path_b = NULL;
+    char *path;
 
     // Try loading from the main program namespace first.
-    auto main_program = dlopen(nullptr, RTLD_LAZY);
-    auto success = load_tcl_tk(main_program);
-    // We don't need to keep a reference open as the main program always exists.
-    if (dlclose(main_program)) {
-        throw std::runtime_error(dlerror());
+    main_program = dlopen(NULL, RTLD_LAZY);
+    if (load_tk(main_program)) {
+        goto exit;
     }
-    if (success) {
-        return;
+    // Clear exception triggered when we didn't find symbols above.
+    PyErr_Clear();
+
+    // Handle PyPy first, as that import will correctly fail on CPython.
+    module = PyImport_ImportModule("_tkinter.tklib_cffi");   // PyPy
+    if (!module) {
+        PyErr_Clear();
+        module = PyImport_ImportModule("_tkinter");  // CPython
+    }
+    if (!(module &&
+          (py_path = PyObject_GetAttrString(module, "__file__")) &&
+          (py_path_b = PyUnicode_EncodeFSDefault(py_path)) &&
+          (path = PyBytes_AsString(py_path_b)))) {
+        goto exit;
+    }
+    tkinter_lib = dlopen(path, RTLD_LAZY);
+    if (!tkinter_lib) {
+        PyErr_SetString(PyExc_RuntimeError, dlerror());
+        goto exit;
+    }
+    if (load_tk(tkinter_lib)) {
+        goto exit;
     }
 
-    py::object module;
-    // Handle PyPy first, as that import will correctly fail on CPython.
-    try {
-        module = py::module_::import("_tkinter.tklib_cffi");  // PyPy
-    } catch (py::error_already_set &e) {
-        module = py::module_::import("_tkinter");  // CPython
+exit:
+    // We don't need to keep a reference open as the main program & tkinter
+    // have been imported.  Use a non-short-circuiting "or" to try closing both
+    // handles before handling errors.
+    if ((main_program && dlclose(main_program))
+        | (tkinter_lib && dlclose(tkinter_lib))) {
+        PyErr_SetString(PyExc_RuntimeError, dlerror());
     }
-    auto py_path = module.attr("__file__");
-    auto py_path_b = py::reinterpret_steal<py::bytes>(
-        PyUnicode_EncodeFSDefault(py_path.ptr()));
-    std::string path = py_path_b;
-    auto tkinter_lib = dlopen(path.c_str(), RTLD_LAZY);
-    if (!tkinter_lib) {
-        throw std::runtime_error(dlerror());
-    }
-    load_tcl_tk(tkinter_lib);
-    // We don't need to keep a reference open as tkinter has been imported.
-    if (dlclose(tkinter_lib)) {
-        throw std::runtime_error(dlerror());
-    }
+    Py_XDECREF(module);
+    Py_XDECREF(py_path);
+    Py_XDECREF(py_path_b);
 }
 #endif // end not Windows
 
-PYBIND11_MODULE(_tkagg, m, py::mod_gil_not_used())
+static PyModuleDef _tkagg_module = {
+    PyModuleDef_HEAD_INIT, "_tkagg", "", -1, functions, NULL, NULL, NULL, NULL
+};
+
+#pragma GCC visibility push(default)
+
+PyMODINIT_FUNC PyInit__tkagg(void)
 {
-    try {
-        load_tkinter_funcs();
-    } catch (py::error_already_set& e) {
-        // Always raise ImportError to interact properly with backend auto-fallback.
-        py::raise_from(e, PyExc_ImportError, "failed to load tkinter functions");
-        throw py::error_already_set();
-    }
-
-    if (!(TCL_SETVAR || TCL_SETVAR2)) {
-        throw py::import_error("Failed to load Tcl_SetVar or Tcl_SetVar2");
+    load_tkinter_funcs();
+    if (PyErr_Occurred()) {
+        return NULL;
+#ifdef WIN32_DLL
+    } else if (!TCL_SETVAR) {
+        PyErr_SetString(PyExc_RuntimeError, "Failed to load Tcl_SetVar");
+        return NULL;
+#endif
     } else if (!TK_FIND_PHOTO) {
-        throw py::import_error("Failed to load Tk_FindPhoto");
-    } else if (!TK_PHOTO_PUT_BLOCK) {
-        throw py::import_error("Failed to load Tk_PhotoPutBlock");
+        PyErr_SetString(PyExc_RuntimeError, "Failed to load Tk_FindPhoto");
+        return NULL;
+    } else if (!TK_PHOTO_PUT_BLOCK_NO_COMPOSITE) {
+        PyErr_SetString(PyExc_RuntimeError, "Failed to load Tk_PhotoPutBlock_NoComposite");
+        return NULL;
     }
-
-    m.def("blit", &mpl_tk_blit,
-          "interp"_a, "photo_name"_a, "data"_a, "comp_rule"_a, "offset"_a, "bbox"_a);
-    m.def("enable_dpi_awareness", &mpl_tk_enable_dpi_awareness,
-          "frame_handle"_a, "interp"_a);
-
-    m.attr("TK_PHOTO_COMPOSITE_OVERLAY") = TK_PHOTO_COMPOSITE_OVERLAY;
-    m.attr("TK_PHOTO_COMPOSITE_SET") = TK_PHOTO_COMPOSITE_SET;
+    return PyModule_Create(&_tkagg_module);
 }
+
+#pragma GCC visibility pop

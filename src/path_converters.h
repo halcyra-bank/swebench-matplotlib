@@ -3,12 +3,9 @@
 #ifndef MPL_PATH_CONVERTERS_H
 #define MPL_PATH_CONVERTERS_H
 
-#include <pybind11/pybind11.h>
-
 #include <cmath>
-#include <cstdint>
-#include <limits>
-
+#include <stdint.h>
+#include "agg_path_storage.h"
 #include "agg_clip_liang_barsky.h"
 #include "mplutils.h"
 #include "agg_conv_segmentator.h"
@@ -28,7 +25,7 @@
 
    3. PathClipper: Clips line segments to a given rectangle.  This is
       helpful for data reduction, and also to avoid a limitation in
-      Agg where coordinates cannot be larger than 24-bit signed
+      Agg where coordinates can not be larger than 24-bit signed
       integers.
 
    4. PathSnapper: Rounds the path to the nearest center-pixels.
@@ -59,7 +56,9 @@ class EmbeddedQueue
 
     struct item
     {
-        item() = default;
+        item()
+        {
+        }
 
         inline void set(const unsigned cmd_, const double x_, const double y_)
         {
@@ -163,22 +162,16 @@ class PathNanRemover : protected EmbeddedQueue<4>
 {
     VertexSource *m_source;
     bool m_remove_nans;
-    bool m_has_codes;
+    bool m_has_curves;
     bool valid_segment_exists;
-    bool m_last_segment_valid;
-    bool m_was_broken;
-    double m_initX;
-    double m_initY;
 
   public:
-    /* has_codes should be true if the path contains bezier curve segments, or
-     * closed loops, as this requires a slower algorithm to remove the NaNs.
-     * When in doubt, set to true.
+    /* has_curves should be true if the path contains bezier curve
+       segments, as this requires a slower algorithm to remove the
+       NaNs.  When in doubt, set to true.
      */
-    PathNanRemover(VertexSource &source, bool remove_nans, bool has_codes)
-        : m_source(&source), m_remove_nans(remove_nans), m_has_codes(has_codes),
-          m_last_segment_valid(false), m_was_broken(false),
-          m_initX(nan("")), m_initY(nan(""))
+    PathNanRemover(VertexSource &source, bool remove_nans, bool has_curves)
+        : m_source(&source), m_remove_nans(remove_nans), m_has_curves(has_curves)
     {
         // ignore all close/end_poly commands until after the first valid
         // (nan-free) command is encountered
@@ -199,9 +192,8 @@ class PathNanRemover : protected EmbeddedQueue<4>
             return m_source->vertex(x, y);
         }
 
-        if (m_has_codes) {
-            /* This is the slow method for when there might be curves or closed
-             * loops. */
+        if (m_has_curves) {
+            /* This is the slow method for when there might be curves. */
             if (queue_pop(&code, x, y)) {
                 return code;
             }
@@ -213,41 +205,14 @@ class PathNanRemover : protected EmbeddedQueue<4>
                    are found along the way, the queue is emptied, and
                    the next curve segment is handled. */
                 code = m_source->vertex(x, y);
-                /* The vertices attached to STOP and CLOSEPOLY are never used,
-                 * so we leave them as-is even if NaN. */
-                if (code == agg::path_cmd_stop) {
+                /* The vertices attached to STOP and CLOSEPOLY left are never
+                   used, so we leave them as-is even if NaN. However, CLOSEPOLY
+                   only makes sense if a valid MOVETO command has already been
+                   emitted. */
+                if (code == agg::path_cmd_stop ||
+                    (code == (agg::path_cmd_end_poly | agg::path_flags_close) &&
+                     valid_segment_exists)) {
                     return code;
-                } else if (code == (agg::path_cmd_end_poly |
-                                    agg::path_flags_close) &&
-                           valid_segment_exists) {
-                    /* However, CLOSEPOLY only makes sense if a valid MOVETO
-                     * command has already been emitted. But if a NaN was
-                     * removed in the path, then we cannot close it as it is no
-                     * longer a loop. We must emulate that by inserting a
-                     * LINETO instead. */
-                    if (m_was_broken) {
-                        if (m_last_segment_valid && (
-                                std::isfinite(m_initX) &&
-                                std::isfinite(m_initY))) {
-                            /* Join to start if both ends are valid. */
-                            queue_push(agg::path_cmd_line_to, m_initX, m_initY);
-                            break;
-                        } else {
-                            /* Skip the close, in case there are additional
-                             * subpaths. */
-                            continue;
-                        }
-                        m_was_broken = false;
-                        break;
-                    } else {
-                        return code;
-                    }
-                } else if (code == agg::path_cmd_move_to) {
-                    /* Save the initial point in order to produce the last
-                     * segment closing a loop, *if* we broke the loop. */
-                    m_initX = *x;
-                    m_initY = *y;
-                    m_was_broken = false;
                 }
 
                 if (needs_move_to) {
@@ -255,24 +220,22 @@ class PathNanRemover : protected EmbeddedQueue<4>
                 }
 
                 size_t num_extra_points = num_extra_points_map[code & 0xF];
-                m_last_segment_valid = (std::isfinite(*x) && std::isfinite(*y));
+                bool has_nan = (!(std::isfinite(*x) && std::isfinite(*y)));
                 queue_push(code, *x, *y);
 
-                /* Note: this test cannot be short-circuited, since we need to
+                /* Note: this test can not be short-circuited, since we need to
                    advance through the entire curve no matter what */
                 for (size_t i = 0; i < num_extra_points; ++i) {
                     m_source->vertex(x, y);
-                    m_last_segment_valid = m_last_segment_valid &&
-                        (std::isfinite(*x) && std::isfinite(*y));
+                    has_nan = has_nan || !(std::isfinite(*x) && std::isfinite(*y));
                     queue_push(code, *x, *y);
                 }
 
-                if (m_last_segment_valid) {
+                if (!has_nan) {
                     valid_segment_exists = true;
                     break;
                 }
 
-                m_was_broken = true;
                 queue_clear();
 
                 /* If the last point is finite, we use that for the
@@ -291,9 +254,9 @@ class PathNanRemover : protected EmbeddedQueue<4>
             } else {
                 return agg::path_cmd_stop;
             }
-        } else // !m_has_codes
+        } else // !m_has_curves
         {
-            /* This is the fast path for when we know we have no codes. */
+            /* This is the fast path for when we know we have no curves */
             code = m_source->vertex(x, y);
 
             if (code == agg::path_cmd_stop ||
@@ -337,7 +300,6 @@ class PathClipper : public EmbeddedQueue<3>
     double m_initX;
     double m_initY;
     bool m_has_init;
-    bool m_was_clipped;
 
   public:
     PathClipper(VertexSource &source, bool do_clipping, double width, double height)
@@ -349,8 +311,7 @@ class PathClipper : public EmbeddedQueue<3>
           m_moveto(true),
           m_initX(nan("")),
           m_initY(nan("")),
-          m_has_init(false),
-          m_was_clipped(false)
+          m_has_init(false)
     {
         // empty
     }
@@ -364,8 +325,7 @@ class PathClipper : public EmbeddedQueue<3>
           m_moveto(true),
           m_initX(nan("")),
           m_initY(nan("")),
-          m_has_init(false),
-          m_was_clipped(false)
+          m_has_init(false)
     {
         m_cliprect.x1 -= 1.0;
         m_cliprect.y1 -= 1.0;
@@ -376,29 +336,21 @@ class PathClipper : public EmbeddedQueue<3>
     inline void rewind(unsigned path_id)
     {
         m_has_init = false;
-        m_was_clipped = false;
         m_moveto = true;
         m_source->rewind(path_id);
     }
 
-    int draw_clipped_line(double x0, double y0, double x1, double y1,
-                          bool closed=false)
+    int draw_clipped_line(double x0, double y0, double x1, double y1)
     {
         unsigned moved = agg::clip_line_segment(&x0, &y0, &x1, &y1, m_cliprect);
         // moved >= 4 - Fully clipped
         // moved & 1 != 0 - First point has been moved
         // moved & 2 != 0 - Second point has been moved
-        m_was_clipped = m_was_clipped || (moved != 0);
         if (moved < 4) {
             if (moved & 1 || m_moveto) {
                 queue_push(agg::path_cmd_move_to, x0, y0);
             }
             queue_push(agg::path_cmd_line_to, x1, y1);
-            if (closed && !m_was_clipped) {
-                // Close the path only if the end point hasn't moved.
-                queue_push(agg::path_cmd_end_poly | agg::path_flags_close,
-                           x1, y1);
-            }
 
             m_moveto = false;
             return 1;
@@ -412,91 +364,75 @@ class PathClipper : public EmbeddedQueue<3>
         unsigned code;
         bool emit_moveto = false;
 
-        if (!m_do_clipping) {
-            // If not doing any clipping, just pass along the vertices verbatim
-            return m_source->vertex(x, y);
-        }
+        if (m_do_clipping) {
+            /* This is the slow path where we actually do clipping */
 
-        /* This is the slow path where we actually do clipping */
+            if (queue_pop(&code, x, y)) {
+                return code;
+            }
 
-        if (queue_pop(&code, x, y)) {
-            return code;
-        }
+            while ((code = m_source->vertex(x, y)) != agg::path_cmd_stop) {
+                emit_moveto = false;
 
-        while ((code = m_source->vertex(x, y)) != agg::path_cmd_stop) {
-            emit_moveto = false;
-
-            switch (code) {
-            case (agg::path_cmd_end_poly | agg::path_flags_close):
-                if (m_has_init) {
-                    // Queue the line from last point to the initial point, and
-                    // if never clipped, add a close code.
-                    draw_clipped_line(m_lastX, m_lastY, m_initX, m_initY,
-                                      true);
-                } else {
-                    // An empty path that is immediately closed.
+                switch (code) {
+                case (agg::path_cmd_end_poly | agg::path_flags_close):
+                    if (m_has_init) {
+                        draw_clipped_line(m_lastX, m_lastY, m_initX, m_initY);
+                    }
                     queue_push(
                         agg::path_cmd_end_poly | agg::path_flags_close,
                         m_lastX, m_lastY);
-                }
-                // If paths were not clipped, then the above code queued
-                // something, and we should exit the loop. Otherwise, continue
-                // to the next point, as there may be a new subpath.
-                if (queue_nonempty()) {
                     goto exit_loop;
-                }
-                break;
 
-            case agg::path_cmd_move_to:
+                case agg::path_cmd_move_to:
 
-                // was the last command a moveto (and we have
-                // seen at least one command ?
-                // if so, shove it in the queue if in clip box
-                if (m_moveto && m_has_init &&
-                    m_lastX >= m_cliprect.x1 &&
-                    m_lastX <= m_cliprect.x2 &&
-                    m_lastY >= m_cliprect.y1 &&
-                    m_lastY <= m_cliprect.y2) {
-                    // push the last moveto onto the queue
-                    queue_push(agg::path_cmd_move_to, m_lastX, m_lastY);
-                    // flag that we need to emit it
-                    emit_moveto = true;
-                }
-                // update the internal state for this moveto
-                m_initX = m_lastX = *x;
-                m_initY = m_lastY = *y;
-                m_has_init = true;
-                m_moveto = true;
-                m_was_clipped = false;
-                // if the last command was moveto exit the loop to emit the code
-                if (emit_moveto) {
-                    goto exit_loop;
-                }
-                // else, break and get the next point
-                break;
+                    // was the last command a moveto (and we have
+                    // seen at least one command ?
+                    // if so, shove it in the queue if in clip box
+                    if (m_moveto && m_has_init &&
+                        m_lastX >= m_cliprect.x1 &&
+                        m_lastX <= m_cliprect.x2 &&
+                        m_lastY >= m_cliprect.y1 &&
+                        m_lastY <= m_cliprect.y2) {
+                        // push the last moveto onto the queue
+                        queue_push(agg::path_cmd_move_to, m_lastX, m_lastY);
+                        // flag that we need to emit it
+                        emit_moveto = true;
+                    }
+                    // update the internal state for this moveto
+                    m_initX = m_lastX = *x;
+                    m_initY = m_lastY = *y;
+                    m_has_init = true;
+                    m_moveto = true;
+                    // if the last command was moveto exit the loop to emit the code
+                    if (emit_moveto) {
+                        goto exit_loop;
+                    }
+                    // else, break and get the next point
+                    break;
 
-            case agg::path_cmd_line_to:
-                if (draw_clipped_line(m_lastX, m_lastY, *x, *y)) {
+                case agg::path_cmd_line_to:
+                    if (draw_clipped_line(m_lastX, m_lastY, *x, *y)) {
+                        m_lastX = *x;
+                        m_lastY = *y;
+                        goto exit_loop;
+                    }
+                    m_lastX = *x;
+                    m_lastY = *y;
+                    break;
+
+                default:
+                    if (m_moveto) {
+                        queue_push(agg::path_cmd_move_to, m_lastX, m_lastY);
+                        m_moveto = false;
+                    }
+
+                    queue_push(code, *x, *y);
                     m_lastX = *x;
                     m_lastY = *y;
                     goto exit_loop;
                 }
-                m_lastX = *x;
-                m_lastY = *y;
-                break;
-
-            default:
-                if (m_moveto) {
-                    queue_push(agg::path_cmd_move_to, m_lastX, m_lastY);
-                    m_moveto = false;
-                }
-
-                queue_push(code, *x, *y);
-                m_lastX = *x;
-                m_lastY = *y;
-                goto exit_loop;
             }
-        }
 
         exit_loop:
 
@@ -516,6 +452,11 @@ class PathClipper : public EmbeddedQueue<3>
             }
 
             return agg::path_cmd_stop;
+        } else {
+            // If not doing any clipping, just pass along the vertices
+            // verbatim
+            return m_source->vertex(x, y);
+        }
     }
 };
 
@@ -530,24 +471,6 @@ enum e_snap_mode {
     SNAP_TRUE
 };
 
-namespace PYBIND11_NAMESPACE { namespace detail {
-    template <> struct type_caster<e_snap_mode> {
-    public:
-        PYBIND11_TYPE_CASTER(e_snap_mode, const_name("e_snap_mode"));
-
-        bool load(handle src, bool) {
-            if (src.is_none()) {
-                value = SNAP_AUTO;
-                return true;
-            }
-
-            value = src.cast<bool>() ? SNAP_TRUE : SNAP_FALSE;
-
-            return true;
-        }
-    };
-}} // namespace PYBIND11_NAMESPACE::detail
-
 template <class VertexSource>
 class PathSnapper
 {
@@ -560,7 +483,7 @@ class PathSnapper
     {
         // If this contains only straight horizontal or vertical lines, it should be
         // snapped to the nearest pixels
-        double x_start = 0, y_start = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
         unsigned code;
 
         switch (snap_mode) {
@@ -574,10 +497,6 @@ class PathSnapper
                 return false;
             }
 
-            // Store the initial vertex in case the path gets closed
-            x_start = x0;
-            y_start = y0;
-
             while ((code = path.vertex(&x1, &y1)) != agg::path_cmd_stop) {
                 switch (code) {
                 case agg::path_cmd_curve3:
@@ -587,17 +506,6 @@ class PathSnapper
                     if (fabs(x0 - x1) >= 1e-4 && fabs(y0 - y1) >= 1e-4) {
                         return false;
                     }
-                    break;
-                case (agg::path_cmd_end_poly | agg::path_flags_close):
-                    if (fabs(x0 - x_start) >= 1e-4 && fabs(y0 - y_start) >= 1e-4) {
-                        return false;
-                    }
-                    break;
-                case agg::path_cmd_move_to:
-                    // Update the initial vertex for a new sub-path
-                    x_start = x1;
-                    y_start = y1;
-                    break;
                 }
                 x0 = x1;
                 y0 = y1;
@@ -629,7 +537,7 @@ class PathSnapper
         m_snap = should_snap(source, snap_mode, total_vertices);
 
         if (m_snap) {
-            int is_odd = mpl::round_to_int(stroke_width) % 2;
+            int is_odd = (int)mpl_round(stroke_width) % 2;
             m_snap_value = (is_odd) ? 0.5 : 0.0;
         }
 
@@ -677,13 +585,6 @@ class PathSimplifier : protected EmbeddedQueue<9>
           m_moveto(true),
           m_after_moveto(false),
           m_clipped(false),
-
-          // whether the most recent MOVETO vertex is valid
-          m_has_init(false),
-
-          // the most recent MOVETO vertex
-          m_initX(0.0),
-          m_initY(0.0),
 
           // the x, y values from last iteration
           m_lastx(0.0),
@@ -795,15 +696,6 @@ class PathSimplifier : protected EmbeddedQueue<9>
                     _push(x, y);
                 }
                 m_after_moveto = true;
-
-                if (std::isfinite(*x) && std::isfinite(*y)) {
-                    m_has_init = true;
-                    m_initX = *x;
-                    m_initY = *y;
-                } else {
-                    m_has_init = false;
-                }
-
                 m_lastx = *x;
                 m_lasty = *y;
                 m_moveto = false;
@@ -817,19 +709,6 @@ class PathSimplifier : protected EmbeddedQueue<9>
                 continue;
             }
             m_after_moveto = false;
-
-            if(agg::is_close(cmd)) {
-                if (m_has_init) {
-                    /* If we have a valid initial vertex, then
-                       replace the current vertex with the initial vertex */
-                    *x = m_initX;
-                    *y = m_initY;
-                } else {
-                    /* If we don't have a valid initial vertex, then
-                       we can't close the path, so we skip the vertex */
-                    continue;
-                }
-            }
 
             /* NOTE: We used to skip this very short segments, but if
                you have a lot of them cumulatively, you can miss
@@ -982,8 +861,6 @@ class PathSimplifier : protected EmbeddedQueue<9>
     bool m_moveto;
     bool m_after_moveto;
     bool m_clipped;
-    bool m_has_init;
-    double m_initX, m_initY;
     double m_lastx, m_lasty;
 
     double m_origdx;
@@ -1083,19 +960,6 @@ class Sketch
           m_rand(0)
     {
         rewind(0);
-        const double d_M_PI = 3.14159265358979323846;
-        // Set derived values to zero if m_length or m_randomness are zero to
-        // avoid divide-by-zero errors when a sketch is created but not used.
-        if (m_length <= std::numeric_limits<double>::epsilon() || m_randomness <= std::numeric_limits<double>::epsilon()) {
-            m_p_scale = 0.0;
-        } else {
-            m_p_scale = (2.0 * d_M_PI) / (m_length * m_randomness);
-        }
-        if (m_randomness <= std::numeric_limits<double>::epsilon()) {
-            m_log_randomness = 0.0;
-        } else {
-            m_log_randomness = 2.0 * log(m_randomness);
-        }
     }
 
     unsigned vertex(double *x, double *y)
@@ -1115,20 +979,9 @@ class Sketch
             // We want the "cursor" along the sine wave to move at a
             // random rate.
             double d_rand = m_rand.get_double();
-            // Original computation
-            // p += pow(k, 2*rand - 1)
-            // r = sin(p * c)
-            // x86 computes pow(a, b) as exp(b*log(a))
-            // First, move -1 out, so
-            // p' += pow(k, 2*rand)
-            // r = sin(p * c') where c' = c / k
-            // Next, use x86 logic (will not be worse on other platforms as
-            // the log is only computed once and pow and exp are, at worst,
-            // the same)
-            // So p+= exp(2*rand*log(k))
-            // lk = 2*log(k)
-            // p += exp(rand*lk)
-            m_p += exp(d_rand * m_log_randomness);
+            double d_M_PI = 3.14159265358979323846;
+            m_p += pow(m_randomness, d_rand * 2.0 - 1.0);
+            double r = sin(m_p / (m_length / (d_M_PI * 2.0))) * m_scale;
             double den = m_last_x - *x;
             double num = m_last_y - *y;
             double len = num * num + den * den;
@@ -1136,10 +989,8 @@ class Sketch
             m_last_y = *y;
             if (len != 0) {
                 len = sqrt(len);
-                double r = sin(m_p * m_p_scale) * m_scale;
-                double roverlen = r / len;
-                *x += roverlen * num;
-                *y -= roverlen * den;
+                *x += r * num / len;
+                *y += r * -den / len;
             }
         } else {
             m_last_x = *x;
@@ -1174,8 +1025,6 @@ class Sketch
     bool m_has_last;
     double m_p;
     RandomNumberGenerator m_rand;
-    double m_p_scale;
-    double m_log_randomness;
 };
 
 #endif // MPL_PATH_CONVERTERS_H

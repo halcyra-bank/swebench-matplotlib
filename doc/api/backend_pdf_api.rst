@@ -1,6 +1,6 @@
-***********************************
-``matplotlib.backends.backend_pdf``
-***********************************
+
+:mod:`matplotlib.backends.backend_pdf`
+======================================
 
 .. automodule:: matplotlib.backends.backend_pdf
    :members:

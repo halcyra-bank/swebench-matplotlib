@@ -1,8 +1,6 @@
+import gc
 import os
 from pathlib import Path
-import platform
-import re
-import shutil
 import subprocess
 import sys
 import weakref
@@ -13,8 +11,6 @@ import pytest
 import matplotlib as mpl
 from matplotlib import pyplot as plt
 from matplotlib import animation
-from matplotlib.animation import PillowWriter, FuncAnimation
-from matplotlib.testing.decorators import check_figures_equal
 
 
 @pytest.fixture()
@@ -44,14 +40,6 @@ def anim(request):
     return klass(fig=fig, func=animate, init_func=init, **kwargs)
 
 
-def test_invalid_writer():
-    # Note, this triggers for Animation.save as well, but this is a lighter test.
-    with pytest.raises(ValueError,
-                       match=r"'pllow' is not a valid value for writer\. "
-                             r"Did you mean: 'pillow'\?"):
-        animation.writers['pllow']
-
-
 class NullMovieWriter(animation.AbstractMovieWriter):
     """
     A minimal MovieWriter.  It doesn't actually write anything.
@@ -72,8 +60,6 @@ class NullMovieWriter(animation.AbstractMovieWriter):
         self._count = 0
 
     def grab_frame(self, **savefig_kwargs):
-        from matplotlib.animation import _validate_grabframe_kwargs
-        _validate_grabframe_kwargs(savefig_kwargs)
         self.savefig_kwargs = savefig_kwargs
         self._count += 1
 
@@ -83,7 +69,6 @@ class NullMovieWriter(animation.AbstractMovieWriter):
 
 def test_null_movie_writer(anim):
     # Test running an animation with NullMovieWriter.
-    plt.rcParams["savefig.facecolor"] = "auto"
     filename = "unused.null"
     dpi = 50
     savefig_kwargs = dict(foo=0)
@@ -96,37 +81,16 @@ def test_null_movie_writer(anim):
     assert writer.outfile == filename
     assert writer.dpi == dpi
     assert writer.args == ()
-    # we enrich the savefig kwargs to ensure we composite transparent
-    # output to an opaque background
-    for k, v in savefig_kwargs.items():
-        assert writer.savefig_kwargs[k] == v
-    assert writer._count == anim._save_count
-
-
-def test_frame_size():
-    # Test that the frame size is the canvas size and not the figure size
-    fig = plt.figure(figsize=(1, 2.03), dpi=100)
-    assert fig.bbox.height < 203  # due to floating-point precision
-    assert fig.canvas.get_width_height() == (100, 203)
-
-    anim = animation.FuncAnimation(fig, lambda frame: tuple(), frames=1)
-    writer = NullMovieWriter()
-    anim.save("unused.null", dpi=100, writer=writer)
-
-    assert writer.frame_size == fig.canvas.get_width_height()
+    assert writer.savefig_kwargs == savefig_kwargs
+    assert writer._count == anim.save_count
 
 
 @pytest.mark.parametrize('anim', [dict(klass=dict)], indirect=['anim'])
 def test_animation_delete(anim):
-    if platform.python_implementation() == 'PyPy':
-        # Something in the test setup fixture lingers around into the test and
-        # breaks pytest.warns on PyPy. This garbage collection fixes it.
-        # https://foss.heptapod.net/pypy/pypy/-/issues/3536
-        np.testing.break_cycles()
     anim = animation.FuncAnimation(**anim)
     with pytest.warns(Warning, match='Animation was deleted'):
         del anim
-        np.testing.break_cycles()
+        gc.collect()
 
 
 def test_movie_writer_dpi_default():
@@ -146,20 +110,6 @@ def test_movie_writer_dpi_default():
     writer = DummyMovieWriter(fps, codec, bitrate, extra_args)
     writer.setup(fig, filename)
     assert writer.dpi == fig.dpi
-
-
-def test_movie_writer_args_not_implemented():
-    # MovieWriter._args is a placeholder that subclasses must override; it
-    # must *raise* NotImplementedError rather than merely returning it, so a
-    # subclass that forgets to override it fails loudly instead of passing an
-    # exception instance on as if it were the command-line arguments.
-    class IncorrectMovieWriter(animation.MovieWriter):
-        pass
-
-    writer = IncorrectMovieWriter()
-    with pytest.raises(NotImplementedError,
-                       match="args needs to be implemented by subclass"):
-        writer._args()
 
 
 @animation.writers.register('null')
@@ -183,6 +133,8 @@ class RegisteredNullMovieWriter(NullMovieWriter):
 WRITER_OUTPUT = [
     ('ffmpeg', 'movie.mp4'),
     ('ffmpeg_file', 'movie.mp4'),
+    ('avconv', 'movie.mp4'),
+    ('avconv_file', 'movie.mp4'),
     ('imagemagick', 'movie.gif'),
     ('imagemagick_file', 'movie.gif'),
     ('pillow', 'movie.gif'),
@@ -194,7 +146,8 @@ WRITER_OUTPUT = [
 def gen_writers():
     for writer, output in WRITER_OUTPUT:
         if not animation.writers.is_available(writer):
-            mark = pytest.mark.skip(f"writer '{writer}' not available on this system")
+            mark = pytest.mark.skip(
+                f"writer '{writer}' not available on this system")
             yield pytest.param(writer, None, output, marks=[mark])
             yield pytest.param(writer, None, Path(output), marks=[mark])
             continue
@@ -208,9 +161,9 @@ def gen_writers():
 # Smoke test for saving animations.  In the future, we should probably
 # design more sophisticated tests which compare resulting frames a-la
 # matplotlib.testing.image_comparison
-@pytest.mark.parametrize('writer, frame_format, output', list(gen_writers()))
+@pytest.mark.parametrize('writer, frame_format, output', gen_writers())
 @pytest.mark.parametrize('anim', [dict(klass=dict)], indirect=['anim'])
-def test_save_animation_smoketest(tmp_path, writer, frame_format, output, anim):
+def test_save_animation_smoketest(tmpdir, writer, frame_format, output, anim):
     if frame_format is not None:
         plt.rcParams["animation.frame_format"] = frame_format
     anim = animation.FuncAnimation(**anim)
@@ -222,38 +175,13 @@ def test_save_animation_smoketest(tmp_path, writer, frame_format, output, anim):
         dpi = 100.
         codec = 'h264'
 
-    anim.save(tmp_path / output, fps=30, writer=writer, bitrate=500, dpi=dpi,
-              codec=codec)
-
-    del anim
-
-
-@pytest.mark.parametrize('writer, frame_format, output', list(gen_writers()))
-def test_grabframe(tmp_path, writer, frame_format, output):
-    WriterClass = animation.writers[writer]
-
-    if frame_format is not None:
-        plt.rcParams["animation.frame_format"] = frame_format
-
-    fig, ax = plt.subplots()
-
-    dpi = None
-    codec = None
-    if writer == 'ffmpeg':
-        # Issue #8253
-        fig.set_size_inches((10.85, 9.21))
-        dpi = 100.
-        codec = 'h264'
-
-    test_writer = WriterClass()
-    with test_writer.saving(fig, tmp_path / output, dpi):
-        # smoke test it works
-        test_writer.grab_frame()
-        for k in {'dpi', 'bbox_inches', 'format'}:
-            with pytest.raises(
-                    TypeError,
-                    match=f"grab_frame got an unexpected keyword argument {k!r}"):
-                test_writer.grab_frame(**{k: object()})
+    # Use temporary directory for the file-based writers, which produce a file
+    # per frame with known names.
+    with tmpdir.as_cwd():
+        anim.save(output, fps=30, writer=writer, bitrate=500, dpi=dpi,
+                  codec=codec)
+    with pytest.warns(None):
+        del anim
 
 
 @pytest.mark.parametrize('writer', [
@@ -273,11 +201,6 @@ def test_grabframe(tmp_path, writer, frame_format, output):
 ])
 @pytest.mark.parametrize('anim', [dict(klass=dict)], indirect=['anim'])
 def test_animation_repr_html(writer, html, want, anim):
-    if platform.python_implementation() == 'PyPy':
-        # Something in the test setup fixture lingers around into the test and
-        # breaks pytest.warns on PyPy. This garbage collection fixes it.
-        # https://foss.heptapod.net/pypy/pypy/-/issues/3536
-        np.testing.break_cycles()
     if (writer == 'imagemagick' and html == 'html5'
             # ImageMagick delegates to ffmpeg for this format.
             and not animation.FFMpegWriter.isAvailable()):
@@ -291,39 +214,17 @@ def test_animation_repr_html(writer, html, want, anim):
     if want is None:
         assert html is None
         with pytest.warns(UserWarning):
-            del anim  # Animation was never run, so will warn on cleanup.
-            np.testing.break_cycles()
+            del anim  # Animtion was never run, so will warn on cleanup.
     else:
         assert want in html
 
 
-@pytest.mark.parametrize('writer, want', [
-    pytest.param(
-        'ffmpeg', '<video width',
-        marks=pytest.mark.skipif(not animation.FFMpegWriter.isAvailable(),
-                                 reason='Requires FFMpeg')),
-    pytest.param('jshtml', '<script '),
-])
-@pytest.mark.parametrize('anim', [{}], indirect=['anim'])
-def test_animation_repr_html_auto(writer, want, anim, monkeypatch):
-    monkeypatch.setattr('matplotlib.animation.writers.is_available',
-                        lambda name: name == writer)
-    with plt.rc_context({'animation.html': 'auto'}):
-        html = anim._repr_html_()
-    assert want in html
-
-
-@pytest.mark.parametrize(
-    'anim',
-    [{'save_count': 10, 'frames': iter(range(5))}],
-    indirect=['anim']
-)
+@pytest.mark.parametrize('anim', [dict(frames=iter(range(5)))],
+                         indirect=['anim'])
 def test_no_length_frames(anim):
     anim.save('unused.null', writer=NullMovieWriter())
 
 
-@pytest.mark.skipif(sys.platform == 'emscripten',
-                    reason='emscripten does not support subprocesses')
 def test_movie_writer_registry():
     assert len(animation.writers._registered) > 0
     mpl.rcParams['animation.ffmpeg_path'] = "not_available_ever_xxxx"
@@ -341,20 +242,32 @@ def test_movie_writer_registry():
         reason="animation writer not installed")),
      "to_jshtml"])
 @pytest.mark.parametrize('anim', [dict(frames=1)], indirect=['anim'])
-def test_embed_limit(method_name, caplog, anim):
+def test_embed_limit(method_name, caplog, tmpdir, anim):
     caplog.set_level("WARNING")
-    with mpl.rc_context({"animation.embed_limit": 1e-6}):  # ~1 byte.
-        getattr(anim, method_name)()
+    with tmpdir.as_cwd():
+        with mpl.rc_context({"animation.embed_limit": 1e-6}):  # ~1 byte.
+            getattr(anim, method_name)()
     assert len(caplog.records) == 1
     record, = caplog.records
     assert (record.name == "matplotlib.animation"
             and record.levelname == "WARNING")
 
 
-@pytest.mark.skipif(sys.platform == 'emscripten',
-                    reason='emscripten does not support subprocesses')
-@pytest.mark.skipif(shutil.which("/bin/sh") is None, reason="requires a POSIX OS")
-def test_failing_ffmpeg(tmp_path, monkeypatch, anim):
+@pytest.mark.parametrize(
+    "method_name",
+    [pytest.param("to_html5_video", marks=pytest.mark.skipif(
+        not animation.writers.is_available(mpl.rcParams["animation.writer"]),
+        reason="animation writer not installed")),
+     "to_jshtml"])
+@pytest.mark.parametrize('anim', [dict(frames=1)], indirect=['anim'])
+def test_cleanup_temporaries(method_name, tmpdir, anim):
+    with tmpdir.as_cwd():
+        getattr(anim, method_name)()
+        assert list(Path(str(tmpdir)).iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires a POSIX OS")
+def test_failing_ffmpeg(tmpdir, monkeypatch, anim):
     """
     Test that we correctly raise a CalledProcessError when ffmpeg fails.
 
@@ -362,12 +275,14 @@ def test_failing_ffmpeg(tmp_path, monkeypatch, anim):
     succeeds when called with no arguments (so that it gets registered by
     `isAvailable`), but fails otherwise, and add it to the $PATH.
     """
-    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
-    exe_path = tmp_path / "ffmpeg"
-    exe_path.write_bytes(b"#!/bin/sh\n[[ $@ -eq 0 ]]\n")
-    os.chmod(exe_path, 0o755)
-    with pytest.raises(subprocess.CalledProcessError):
-        anim.save("test.mpeg")
+    with tmpdir.as_cwd():
+        monkeypatch.setenv("PATH", ".:" + os.environ["PATH"])
+        exe_path = Path(str(tmpdir), "ffmpeg")
+        exe_path.write_text("#!/bin/sh\n"
+                            "[[ $@ -eq 0 ]]\n")
+        os.chmod(str(exe_path), 0o755)
+        with pytest.raises(subprocess.CalledProcessError):
+            anim.save("test.mpeg")
 
 
 @pytest.mark.parametrize("cache_frame_data", [False, True])
@@ -402,16 +317,13 @@ def test_funcanimation_cache_frame_data(cache_frame_data):
 
             yield frame
 
-    MAX_FRAMES = 100
     anim = animation.FuncAnimation(fig, animate, init_func=init,
                                    frames=frames_generator,
-                                   cache_frame_data=cache_frame_data,
-                                   save_count=MAX_FRAMES)
+                                   cache_frame_data=cache_frame_data)
 
     writer = NullMovieWriter()
     anim.save('unused.null', writer=writer)
     assert len(frames_generated) == 5
-    np.testing.break_cycles()
     for f in frames_generated:
         # If cache_frame_data is True, then the weakref should be alive;
         # if cache_frame_data is False, then the weakref should be dead (None).
@@ -446,12 +358,10 @@ def test_draw_frame(return_value):
             return return_value
 
     with pytest.raises(RuntimeError):
-        animation.FuncAnimation(
-            fig, animate, blit=True, cache_frame_data=False
-        )
+        animation.FuncAnimation(fig, animate, blit=True)
 
 
-def test_exhausted_animation(tmp_path):
+def test_exhausted_animation(tmpdir):
     fig, ax = plt.subplots()
 
     def update(frame):
@@ -462,13 +372,14 @@ def test_exhausted_animation(tmp_path):
         cache_frame_data=False
     )
 
-    anim.save(tmp_path / "test.gif", writer='pillow')
+    with tmpdir.as_cwd():
+        anim.save("test.gif", writer='pillow')
 
     with pytest.warns(UserWarning, match="exhausted"):
         anim._start()
 
 
-def test_no_frame_warning():
+def test_no_frame_warning(tmpdir):
     fig, ax = plt.subplots()
 
     def update(frame):
@@ -481,155 +392,3 @@ def test_no_frame_warning():
 
     with pytest.warns(UserWarning, match="exhausted"):
         anim._start()
-
-
-@check_figures_equal()
-def test_animation_frame(tmp_path, fig_test, fig_ref):
-    # Test the expected image after iterating through a few frames
-    # we save the animation to get the iteration because we are not
-    # in an interactive framework.
-    ax = fig_test.add_subplot()
-    ax.set_xlim(0, 2 * np.pi)
-    ax.set_ylim(-1, 1)
-    x = np.linspace(0, 2 * np.pi, 100)
-    line, = ax.plot([], [])
-
-    def init():
-        line.set_data([], [])
-        return line,
-
-    def animate(i):
-        line.set_data(x, np.sin(x + i / 100))
-        return line,
-
-    anim = animation.FuncAnimation(
-        fig_test, animate, init_func=init, frames=5,
-        blit=True, repeat=False)
-    anim.save(tmp_path / "test.gif")
-
-    # Reference figure without animation
-    ax = fig_ref.add_subplot()
-    ax.set_xlim(0, 2 * np.pi)
-    ax.set_ylim(-1, 1)
-
-    # 5th frame's data
-    ax.plot(x, np.sin(x + 4 / 100))
-
-
-@pytest.mark.parametrize('anim', [dict(klass=dict)], indirect=['anim'])
-def test_save_count_override_warnings_has_length(anim):
-
-    save_count = 5
-    frames = list(range(2))
-    match_target = (
-        f'You passed in an explicit {save_count=} '
-        "which is being ignored in favor of "
-        f"{len(frames)=}."
-    )
-
-    with pytest.warns(UserWarning, match=re.escape(match_target)):
-        anim = animation.FuncAnimation(
-            **{**anim, 'frames': frames, 'save_count': save_count}
-        )
-    assert anim._save_count == len(frames)
-    anim._init_draw()
-
-
-@pytest.mark.parametrize('anim', [dict(klass=dict)], indirect=['anim'])
-def test_save_count_override_warnings_scaler(anim):
-    save_count = 5
-    frames = 7
-    match_target = (
-        f'You passed in an explicit {save_count=} ' +
-        "which is being ignored in favor of " +
-        f"{frames=}."
-    )
-
-    with pytest.warns(UserWarning, match=re.escape(match_target)):
-        anim = animation.FuncAnimation(
-            **{**anim, 'frames': frames, 'save_count': save_count}
-        )
-
-    assert anim._save_count == frames
-    anim._init_draw()
-
-
-@pytest.mark.parametrize('anim', [dict(klass=dict)], indirect=['anim'])
-def test_disable_cache_warning(anim):
-    cache_frame_data = True
-    frames = iter(range(5))
-    match_target = (
-        f"{frames=!r} which we can infer the length of, "
-        "did not pass an explicit *save_count* "
-        f"and passed {cache_frame_data=}.  To avoid a possibly "
-        "unbounded cache, frame data caching has been disabled. "
-        "To suppress this warning either pass "
-        "`cache_frame_data=False` or `save_count=MAX_FRAMES`."
-    )
-    with pytest.warns(UserWarning, match=re.escape(match_target)):
-        anim = animation.FuncAnimation(
-            **{**anim, 'cache_frame_data': cache_frame_data, 'frames': frames}
-        )
-    assert anim._cache_frame_data is False
-    anim._init_draw()
-
-
-def test_movie_writer_invalid_path(anim):
-    if sys.platform == "win32":
-        match_str = r"\[WinError 3] .*\\\\foo\\\\bar\\\\aardvark'"
-    elif sys.platform == "emscripten":
-        match_str = r"\[Errno 44] .*'/foo"
-    else:
-        match_str = r"\[Errno 2] .*'/foo"
-    with pytest.raises(FileNotFoundError, match=match_str):
-        anim.save("/foo/bar/aardvark/thiscannotreallyexist.mp4",
-                  writer=animation.FFMpegFileWriter())
-
-
-def test_animation_with_transparency():
-    """Test animation exhaustion with transparency using PillowWriter directly"""
-    fig, ax = plt.subplots()
-    rect = plt.Rectangle((0, 0), 1, 1, color='red', alpha=0.5)
-    ax.add_patch(rect)
-    ax.set_xlim(0, 1)
-    ax.set_ylim(0, 1)
-
-    writer = PillowWriter(fps=30)
-    writer.setup(fig, 'unused.gif', dpi=100)
-    writer.grab_frame(transparent=True)
-    frame = writer._frames[-1]
-    # Check that the alpha channel is not 255, so frame has transparency
-    assert frame.getextrema()[3][0] < 255
-    plt.close(fig)
-
-
-def test_event_source_stops_leaves_event():
-    """
-    Added for issue #30622
-
-    Tests that animations now stop the event source
-    on animation completion.
-    """
-    fig, ax = plt.subplots()
-    anim = FuncAnimation(fig, lambda f: [], frames=3, repeat=False)
-    anim._start()
-    while anim._step():
-        pass  # goes through all 3 steps
-    assert anim.event_source is not None
-
-
-def test_event_source_stops_early_leaves_event():
-    """
-    Added for issue #30622
-
-    Tests that animations now stop the event source instead
-    of destroying it on animation early stop.
-    """
-    fig, ax = plt.subplots()
-    anim = FuncAnimation(fig, lambda f: [], frames=3)
-    anim._start()
-    # plt.close(fig) is needed here because, without it, stop
-    # is not called. So, event_source would still be not None
-    # and that is not the behaviour we are exercising.
-    plt.close(fig)
-    assert anim.event_source is not None

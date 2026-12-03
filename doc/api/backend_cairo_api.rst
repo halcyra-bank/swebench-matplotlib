@@ -1,6 +1,6 @@
-*************************************
-``matplotlib.backends.backend_cairo``
-*************************************
+
+:mod:`matplotlib.backends.backend_cairo`
+========================================
 
 .. automodule:: matplotlib.backends.backend_cairo
    :members:
