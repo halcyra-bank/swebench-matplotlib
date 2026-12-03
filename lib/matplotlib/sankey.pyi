@@ -1,8 +1,7 @@
 from matplotlib.axes import Axes
 
 from collections.abc import Callable, Iterable
-from types import SimpleNamespace
-from typing import Self
+from typing import Any
 
 import numpy as np
 
@@ -15,10 +14,11 @@ RIGHT: int
 UP: int
 DOWN: int
 
+# TODO typing units
 class Sankey:
-    diagrams: list[SimpleNamespace]
+    diagrams: list[Any]
     ax: Axes
-    unit: str | None
+    unit: Any
     format: str | Callable[[float], str]
     scale: float
     gap: float
@@ -33,7 +33,7 @@ class Sankey:
         self,
         ax: Axes | None = ...,
         scale: float = ...,
-        unit: str | None = ...,
+        unit: Any = ...,
         format: str | Callable[[float], str] = ...,
         gap: float = ...,
         radius: float = ...,
@@ -56,5 +56,5 @@ class Sankey:
         connect: tuple[int, int] = ...,
         rotation: float = ...,
         **kwargs
-    ) -> Self: ...
-    def finish(self) -> list[SimpleNamespace]: ...
+    ): ...
+    def finish(self) -> list[Any]: ...

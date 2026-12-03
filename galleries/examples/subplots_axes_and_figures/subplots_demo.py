@@ -1,7 +1,7 @@
 """
-===============================================
-Create multiple subplots using ``plt.subplots``
-===============================================
+=================================================
+Creating multiple subplots using ``plt.subplots``
+=================================================
 
 `.pyplot.subplots` creates a figure and a grid of subplots with a single call,
 while providing reasonable control over how the individual plots are created.
@@ -108,8 +108,6 @@ for ax in fig.get_axes():
     ax.label_outer()
 
 # %%
-# .. _sharing-axes:
-#
 # Sharing axes
 # """"""""""""
 #
@@ -143,18 +141,8 @@ axs[2].plot(x, y, '+')
 # %%
 # For subplots that are sharing axes one set of tick labels is enough. Tick
 # labels of inner Axes are automatically removed by *sharex* and *sharey*.
-# You can selectively restore them using `~.axes.Axes.tick_params`.
-
-fig, axs = plt.subplots(3, sharex=True, sharey=True)
-fig.suptitle('Restored xtick labels on to Axes')
-axs[0].plot(x, y ** 2)
-axs[1].plot(x, 0.3 * y, 'o')
-axs[2].plot(x, y, '+')
-
-axs[0].tick_params(labelbottom=True)
-
-# %%
-# It is also possible to remove the empty space between the subplots.
+# Still there remains an unused empty space between the subplots.
+#
 # To precisely control the positioning of the subplots, one can explicitly
 # create a `.GridSpec` with `.Figure.add_gridspec`, and then call its
 # `~.GridSpecBase.subplots` method.  For example, we can reduce the height
@@ -193,7 +181,7 @@ for ax in fig.get_axes():
 
 # %%
 # If you want a more complex sharing structure, you can first create the
-# grid of Axes with no sharing, and then call `.axes.Axes.sharex` or
+# grid of axes with no sharing, and then call `.axes.Axes.sharex` or
 # `.axes.Axes.sharey` to add sharing info a posteriori.
 
 fig, axs = plt.subplots(2, 2)
@@ -209,7 +197,7 @@ axs[1, 1].set_title("also unrelated")
 fig.tight_layout()
 
 # %%
-# Polar Axes
+# Polar axes
 # """"""""""
 #
 # The parameter *subplot_kw* of `.pyplot.subplots` controls the subplot
@@ -221,14 +209,3 @@ ax1.plot(x, y)
 ax2.plot(x, y ** 2)
 
 plt.show()
-
-# %%
-# .. tags::
-#
-#    component: subplot,
-#    component: axes,
-#    component: axis
-#    plot-type: line,
-#    plot-type: polar
-#    level: beginner
-#    purpose: showcase

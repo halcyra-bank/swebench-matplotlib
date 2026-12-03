@@ -1,18 +1,7 @@
 #include "_tri.h"
-#ifdef PYBIND11_HAS_SUBINTERPRETER_SUPPORT
-#include <pybind11/subinterpreter.h>
-#endif
 
-using namespace pybind11::literals;
-
-#ifdef PYBIND11_HAS_SUBINTERPRETER_SUPPORT
-PYBIND11_MODULE(_tri, m,
-                py::mod_gil_not_used(), py::multiple_interpreters::per_interpreter_gil())
-#else
-PYBIND11_MODULE(_tri, m, py::mod_gil_not_used())
-#endif
-{
-    py::classh<Triangulation>(m, "Triangulation", py::is_final())
+PYBIND11_MODULE(_tri, m) {
+    py::class_<Triangulation>(m, "Triangulation")
         .def(py::init<const Triangulation::CoordinateArray&,
                       const Triangulation::CoordinateArray&,
                       const Triangulation::TriangleArray&,
@@ -20,13 +9,13 @@ PYBIND11_MODULE(_tri, m, py::mod_gil_not_used())
                       const Triangulation::EdgeArray&,
                       const Triangulation::NeighborArray&,
                       bool>(),
-            "x"_a,
-            "y"_a,
-            "triangles"_a,
-            "mask"_a,
-            "edges"_a,
-            "neighbors"_a,
-            "correct_triangle_orientations"_a,
+            py::arg("x"),
+            py::arg("y"),
+            py::arg("triangles"),
+            py::arg("mask"),
+            py::arg("edges"),
+            py::arg("neighbors"),
+            py::arg("correct_triangle_orientations"),
             "Create a new C++ Triangulation object.\n"
             "This should not be called directly, use the python class\n"
             "matplotlib.tri.Triangulation instead.\n")
@@ -39,11 +28,11 @@ PYBIND11_MODULE(_tri, m, py::mod_gil_not_used())
         .def("set_mask", &Triangulation::set_mask,
             "Set or clear the mask array.");
 
-    py::classh<TriContourGenerator>(m, "TriContourGenerator", py::is_final())
+    py::class_<TriContourGenerator>(m, "TriContourGenerator")
         .def(py::init<Triangulation&,
                       const TriContourGenerator::CoordinateArray&>(),
-            "triangulation"_a,
-            "z"_a,
+            py::arg("triangulation"),
+            py::arg("z"),
             "Create a new C++ TriContourGenerator object.\n"
             "This should not be called directly, use the functions\n"
             "matplotlib.axes.tricontour and tricontourf instead.\n")
@@ -52,9 +41,9 @@ PYBIND11_MODULE(_tri, m, py::mod_gil_not_used())
         .def("create_filled_contour", &TriContourGenerator::create_filled_contour,
             "Create and return a filled contour.");
 
-    py::classh<TrapezoidMapTriFinder>(m, "TrapezoidMapTriFinder", py::is_final())
+    py::class_<TrapezoidMapTriFinder>(m, "TrapezoidMapTriFinder")
         .def(py::init<Triangulation&>(),
-            "triangulation"_a,
+            py::arg("triangulation"),
             "Create a new C++ TrapezoidMapTriFinder object.\n"
             "This should not be called directly, use the python class\n"
             "matplotlib.tri.TrapezoidMapTriFinder instead.\n")

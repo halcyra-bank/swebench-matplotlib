@@ -30,9 +30,7 @@ or by registering it for handling pdf output ::
 
 The last method allows you to keep using regular interactive backends and to
 save xelatex, lualatex or pdflatex compiled PDF files from the graphical user
-interface.  Note that, in that case, the interactive display will still use the
-standard interactive backends (e.g., QtAgg), and in particular use latex to
-compile relevant text snippets.
+interface.
 
 Matplotlib's pgf support requires a recent LaTeX_ installation that includes
 the TikZ/PGF packages (such as TeXLive_), preferably with XeLaTeX or LuaLaTeX
@@ -91,8 +89,6 @@ The pgf backend also supports multipage pdf files using
         pdf.savefig(fig2)
 
 
-.. redirect-from:: /gallery/userdemo/pgf_fonts
-
 Font specification
 ==================
 
@@ -109,29 +105,9 @@ __ https://sourceforge.net/projects/cm-unicode/
 When saving to ``.pgf``, the font configuration Matplotlib used for the
 layout of the figure is included in the header of the text file.
 
-.. code-block:: python
+.. literalinclude:: /gallery/userdemo/pgf_fonts.py
+   :end-before: fig.savefig
 
-    import matplotlib.pyplot as plt
-
-    plt.rcParams.update({
-        "font.family": "serif",
-        # Use LaTeX default serif font.
-        "font.serif": [],
-        # Use specific cursive fonts.
-        "font.cursive": ["Comic Neue", "Comic Sans MS"],
-    })
-
-    fig, ax = plt.subplots(figsize=(4.5, 2.5))
-
-    ax.plot(range(5))
-
-    ax.text(0.5, 3., "serif")
-    ax.text(0.5, 2., "monospace", family="monospace")
-    ax.text(2.5, 2., "sans-serif", family="DejaVu Sans")  # Use specific sans font.
-    ax.text(2.5, 1., "comic", family="cursive")
-    ax.set_xlabel("µ is not $\\mu$")
-
-.. redirect-from:: /gallery/userdemo/pgf_preamble_sgskip
 
 .. _pgf-preamble:
 
@@ -144,33 +120,16 @@ using ``unicode-math`` for example, or for loading additional packages. Also,
 if you want to do the font configuration yourself instead of using the fonts
 specified in the rc parameters, make sure to disable :rc:`pgf.rcfonts`.
 
-.. code-block:: python
+.. only:: html
 
-    import matplotlib as mpl
+    .. literalinclude:: /gallery/userdemo/pgf_preamble_sgskip.py
+        :end-before: fig.savefig
 
-    mpl.use("pgf")
-    import matplotlib.pyplot as plt
+.. only:: latex
 
-    plt.rcParams.update({
-        "font.family": "serif",  # use serif/main font for text elements
-        "text.usetex": True,     # use inline math for ticks
-        "pgf.rcfonts": False,    # don't setup fonts from rc parameters
-        "pgf.preamble": "\n".join([
-             r"\usepackage{url}",            # load additional packages
-             r"\usepackage{unicode-math}",   # unicode math setup
-             r"\setmainfont{DejaVu Serif}",  # serif font via preamble
-        ])
-    })
+    .. literalinclude:: /gallery/userdemo/pgf_preamble_sgskip.py
+        :end-before: import matplotlib.pyplot as plt
 
-    fig, ax = plt.subplots(figsize=(4.5, 2.5))
-
-    ax.plot(range(5))
-
-    ax.set_xlabel("unicode text: я, ψ, €, ü")
-    ax.set_ylabel(r"\url{https://matplotlib.org}")
-    ax.legend(["unicode math: $λ=∑_i^∞ μ_i^2$"])
-
-.. redirect-from:: /gallery/userdemo/pgf_texsystem
 
 .. _pgf-texsystem:
 
@@ -182,37 +141,22 @@ Possible values are ``'xelatex'`` (default), ``'lualatex'`` and ``'pdflatex'``.
 Please note that when selecting pdflatex, the fonts and Unicode handling must
 be configured in the preamble.
 
-.. code-block:: python
+.. literalinclude:: /gallery/userdemo/pgf_texsystem.py
+   :end-before: fig.savefig
 
-    import matplotlib.pyplot as plt
-
-    plt.rcParams.update({
-        "pgf.texsystem": "pdflatex",
-        "pgf.preamble": "\n".join([
-             r"\usepackage[utf8x]{inputenc}",
-             r"\usepackage[T1]{fontenc}",
-             r"\usepackage{cmbright}",
-        ]),
-    })
-
-    fig, ax = plt.subplots(figsize=(4.5, 2.5))
-
-    ax.plot(range(5))
-
-    ax.text(0.5, 3., "serif", family="serif")
-    ax.text(0.5, 2., "monospace", family="monospace")
-    ax.text(2.5, 2., "sans-serif", family="sans-serif")
-    ax.set_xlabel(r"µ is not $\mu$")
 
 .. _pgf-troubleshooting:
 
 Troubleshooting
 ===============
 
-* Make sure LaTeX is working and on your :envvar:`PATH` (for raster output,
-  pdftocairo or ghostscript is also required).  The :envvar:`PATH` environment
-  variable may need to be modified (in particular on Windows) to include the
-  directories containing the executable. See :ref:`environment-variables` and
+* Please note that the TeX packages found in some Linux distributions and
+  MiKTeX installations are dramatically outdated. Make sure to update your
+  package catalog and upgrade or install a recent TeX distribution.
+
+* On Windows, the :envvar:`PATH` environment variable may need to be modified
+  to include the directories containing the latex, dvipng and ghostscript
+  executables. See :ref:`environment-variables` and
   :ref:`setting-windows-environment-variables` for details.
 
 * Sometimes the font rendering in figures that are saved to png images is
@@ -229,7 +173,7 @@ Troubleshooting
 
 * Configuring an ``unicode-math`` environment can be a bit tricky. The
   TeXLive distribution for example provides a set of math fonts which are
-  usually not installed system-wide. XeLaTeX, unlike LuaLaTeX, cannot find
+  usually not installed system-wide. XeTeX, unlike LuaLatex, cannot find
   these fonts by their name, which is why you might have to specify
   ``\setmathfont{xits-math.otf}`` instead of ``\setmathfont{XITS Math}`` or
   alternatively make the fonts available to your OS. See this

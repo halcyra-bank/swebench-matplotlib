@@ -11,15 +11,15 @@ Using Artist objects to render on the canvas.
 
 There are three layers to the Matplotlib API.
 
-* the :class:`!matplotlib.backend_bases.FigureCanvas` is the area onto which
+* the :class:`matplotlib.backend_bases.FigureCanvas` is the area onto which
   the figure is drawn
-* the :class:`!matplotlib.backend_bases.Renderer` is the object which knows how
-  to draw on the :class:`!matplotlib.backend_bases.FigureCanvas`
+* the :class:`matplotlib.backend_bases.Renderer` is the object which knows how
+  to draw on the :class:`~matplotlib.backend_bases.FigureCanvas`
 * and the :class:`matplotlib.artist.Artist` is the object that knows how to use
   a renderer to paint onto the canvas.
 
-The :class:`!matplotlib.backend_bases.FigureCanvas` and
-:class:`!matplotlib.backend_bases.Renderer` handle all the details of
+The :class:`~matplotlib.backend_bases.FigureCanvas` and
+:class:`~matplotlib.backend_bases.Renderer` handle all the details of
 talking to user interface toolkits like `wxPython
 <https://www.wxpython.org>`_ or drawing languages like PostScript®, and
 the ``Artist`` handles all the high level constructs like representing
@@ -38,7 +38,12 @@ instances, and use the ``Axes`` instance
 helper methods to create the primitives.  In the example below, we create a
 ``Figure`` instance using :func:`matplotlib.pyplot.figure`, which is a
 convenience method for instantiating ``Figure`` instances and connecting them
-with a GUI framework so that they can be shown in a window on the screen::
+with your user interface or drawing toolkit ``FigureCanvas``.  As we will
+discuss below, this is not necessary -- you can work directly with PostScript,
+PDF Gtk+, or wxPython ``FigureCanvas`` instances, instantiate your ``Figures``
+directly and connect them yourselves -- but since we are focusing here on the
+``Artist`` API we'll let :mod:`~matplotlib.pyplot` handle some of those details
+for us::
 
     import matplotlib.pyplot as plt
     fig = plt.figure()
@@ -65,7 +70,7 @@ of ``[left, bottom, width, height]`` values in 0-1 relative figure
 coordinates::
 
     fig2 = plt.figure()
-    ax2 = fig2.add_axes((0.15, 0.1, 0.7, 0.3))
+    ax2 = fig2.add_axes([0.15, 0.1, 0.7, 0.3])
 
 Continuing with our example::
 
@@ -89,8 +94,9 @@ contains the same line that was returned by the ``line, = ax.plot...`` call:
     In [102]: line
     Out[102]: <matplotlib.lines.Line2D at 0x19a95710>
 
-If you make subsequent calls to ``ax.plot`` then additional lines will be added
-to the list.  You can remove a line later by calling its ``remove`` method::
+If you make subsequent calls to ``ax.plot`` (and the hold state is "on"
+which is the default) then additional lines will be added to the list.
+You can remove a line later by calling its ``remove`` method::
 
     line = ax.lines[0]
     line.remove()
@@ -128,7 +134,7 @@ line, = ax1.plot(t, s, color='blue', lw=2)
 # Fixing random state for reproducibility
 np.random.seed(19680801)
 
-ax2 = fig.add_axes((0.15, 0.1, 0.7, 0.3))
+ax2 = fig.add_axes([0.15, 0.1, 0.7, 0.3])
 n, bins, patches = ax2.hist(np.random.randn(1000), 50,
                             facecolor='yellow', edgecolor='yellow')
 ax2.set_xlabel('Time [s]')
@@ -150,10 +156,12 @@ plt.show()
 # (the standard white box with black edges in the typical Matplotlib
 # plot, has a ``Rectangle`` instance that determines the color,
 # transparency, and other properties of the Axes.  These instances are
-# stored as member variables :attr:`!Figure.patch` and :attr:`!Axes.patch`
-# ("Patch" is a name inherited from MATLAB, and is a 2D "patch"
-# of color on the figure, e.g., rectangles, circles and polygons).
-# Every Matplotlib ``Artist`` has the following properties
+# stored as member variables :attr:`Figure.patch
+# <matplotlib.figure.Figure.patch>` and :attr:`Axes.patch
+# <matplotlib.axes.Axes.patch>` ("Patch" is a name inherited from
+# MATLAB, and is a 2D "patch" of color on the figure, e.g., rectangles,
+# circles and polygons).  Every Matplotlib ``Artist`` has the following
+# properties
 #
 # ==========  =================================================================
 # Property    Description
@@ -205,7 +213,6 @@ plt.show()
 #       animated = False
 #       antialiased or aa = False
 #       bbox = Bbox(x0=0.0, y0=0.0, x1=1.0, y1=1.0)
-#       blend_mode = normal
 #       capstyle = butt
 #       children = []
 #       clip_box = None
@@ -218,7 +225,6 @@ plt.show()
 #       facecolor or fc = (1.0, 1.0, 1.0, 1.0)
 #       figure = Figure(640x480)
 #       fill = True
-#       fill_rule = nonzero
 #       gid = None
 #       hatch = None
 #       height = 1
@@ -278,9 +284,9 @@ plt.show()
 # :class:`matplotlib.figure.Figure`, and it contains everything in the
 # figure.  The background of the figure is a
 # :class:`~matplotlib.patches.Rectangle` which is stored in
-# :attr:`!Figure.patch`.  As
+# :attr:`Figure.patch <matplotlib.figure.Figure.patch>`.  As
 # you add subplots (:meth:`~matplotlib.figure.Figure.add_subplot`) and
-# Axes (:meth:`~matplotlib.figure.Figure.add_axes`) to the figure
+# axes (:meth:`~matplotlib.figure.Figure.add_axes`) to the figure
 # these will be appended to the :attr:`Figure.axes
 # <matplotlib.figure.Figure.axes>`.  These are also returned by the
 # methods that create them:
@@ -291,13 +297,13 @@ plt.show()
 #
 #     In [157]: ax1 = fig.add_subplot(211)
 #
-#     In [158]: ax2 = fig.add_axes((0.1, 0.1, 0.7, 0.3))
+#     In [158]: ax2 = fig.add_axes([0.1, 0.1, 0.7, 0.3])
 #
 #     In [159]: ax1
 #     Out[159]: <Axes:>
 #
 #     In [160]: print(fig.axes)
-#     [<Axes: >, <Axes: >]
+#     [<Axes:>, <matplotlib.axes._axes.Axes object at 0x7f0768702be0>]
 #
 # Because the figure maintains the concept of the "current Axes" (see
 # :meth:`Figure.gca <matplotlib.figure.Figure.gca>` and
@@ -316,32 +322,28 @@ plt.show()
 #
 #
 # The figure also has its own ``images``, ``lines``, ``patches`` and ``text``
-# attributes, which you can use to access any primitives that are its direct
-# children. Artists may be added with the `~.Figure.add_artist` method.
+# attributes, which you can use to add primitives directly. When doing so, the
+# default coordinate system for the ``Figure`` will simply be in pixels (which
+# is not usually what you want). If you instead use Figure-level methods to add
+# Artists (e.g., using `.Figure.text` to add text), then the default coordinate
+# system will be "figure coordinates" where (0, 0) is the bottom-left of the
+# figure and (1, 1) is the top-right of the figure.
+#
+# As with all ``Artist``\s, you can control this coordinate system by setting
+# the transform property. You can explicitly use "figure coordinates" by
+# setting the ``Artist`` transform to :attr:`fig.transFigure
+# <matplotlib.figure.Figure.transFigure>`:
 
 import matplotlib.lines as lines
 
 fig = plt.figure()
 
-line1 = lines.Line2D([0, 1], [0, 1])
-line2 = lines.Line2D([0, 1], [1, 0])
-for line in line1, line2:
-    fig.add_artist(line)
+l1 = lines.Line2D([0, 1], [0, 1], transform=fig.transFigure, figure=fig)
+l2 = lines.Line2D([0, 1], [1, 0], transform=fig.transFigure, figure=fig)
+fig.lines.extend([l1, l2])
 
 plt.show()
 
-# %%
-#
-# As a convenience for images and text, the helper methods `~.Figure.figimage` and
-# `~.Figure.text` create the respective Artists and internally add them to the figure.
-#
-# As with all ``Artist``\s, you can control the coordinate system by setting
-# the transform property (see :ref:`transforms_tutorial`). When using
-# `~.Figure.figimage`, the default coordinate system is simply pixels.  When
-# using `~.Figure.text` or `~.Figure.add_artist`, the default coordinate system
-# will be "figure coordinates" where (0, 0) is the bottom-left of the figure
-# and (1, 1) is the top-right of the figure.
-#
 # %%
 # Here is a summary of the Artists the Figure contains
 #
@@ -349,18 +351,16 @@ plt.show()
 # Figure attribute Description
 # ================ ============================================================
 # axes             A list of `~.axes.Axes` instances
-# subfigures       A list of `.SubFigure` instances
 # patch            The `.Rectangle` background
-# images           An `~.artist.ArtistList` of `.FigureImage` patches -
+# images           A list of `.FigureImage` patches -
 #                  useful for raw pixel display
-# legends          An `~.artist.ArtistList` of Figure `.Legend` instances
+# legends          A list of Figure `.Legend` instances
 #                  (different from ``Axes.get_legend()``)
-# lines            An `~.artist.ArtistList` of Figure `.Line2D` instances
+# lines            A list of Figure `.Line2D` instances
 #                  (rarely used, see ``Axes.lines``)
-# patches          An `~.artist.ArtistList` of Figure `.Patch`\s
+# patches          A list of Figure `.Patch`\s
 #                  (rarely used, see ``Axes.patches``)
-# texts            An `~.artist.ArtistList` of Figure `.Text` instances
-# artists          An `~.artist.ArtistList` of all other `.Artist` instances
+# texts            A list Figure `.Text` instances
 # ================ ============================================================
 #
 # .. _axes-container:
@@ -375,7 +375,7 @@ plt.show()
 # customize the ``Artists`` it contains.  Like the
 # :class:`~matplotlib.figure.Figure`, it contains a
 # :class:`~matplotlib.patches.Patch`
-# :attr:`!matplotlib.axes.Axes.patch` which is a
+# :attr:`~matplotlib.axes.Axes.patch` which is a
 # :class:`~matplotlib.patches.Rectangle` for Cartesian coordinates and a
 # :class:`~matplotlib.patches.Circle` for polar coordinates; this patch
 # determines the shape, background and border of the plotting region::
@@ -408,7 +408,8 @@ plt.show()
 #
 # Similarly, methods that create patches, like
 # :meth:`~matplotlib.axes.Axes.bar` creates a list of rectangles, will
-# add the patches to the :attr:`!Axes.patches` list:
+# add the patches to the :attr:`Axes.patches
+# <matplotlib.axes.Axes.patches>` list:
 #
 # .. sourcecode:: ipython
 #
@@ -442,7 +443,7 @@ plt.show()
 #     # create a rectangle instance
 #     In [263]: rect = matplotlib.patches.Rectangle((1, 1), width=5, height=12)
 #
-#     # by default the Axes instance is None
+#     # by default the axes instance is None
 #     In [264]: print(rect.axes)
 #     None
 #
@@ -453,7 +454,7 @@ plt.show()
 #     # now we add the Rectangle to the Axes
 #     In [266]: ax.add_patch(rect)
 #
-#     # and notice that the ax.add_patch method has set the Axes
+#     # and notice that the ax.add_patch method has set the axes
 #     # instance
 #     In [267]: print(rect.axes)
 #     Axes(0.125,0.1;0.775x0.8)
@@ -484,7 +485,7 @@ plt.show()
 #                                  [  0. 100.   0.]
 #                                  [  0.   0.   1.]])))))))
 #
-#     # the default Axes transformation is ax.transData
+#     # the default axes transformation is ax.transData
 #     In [269]: print(ax.transData)
 #     CompositeGenericTransform(
 #         TransformWrapper(
@@ -555,8 +556,8 @@ plt.show()
 # important ``Artist`` containers: the :class:`~matplotlib.axis.XAxis`
 # and :class:`~matplotlib.axis.YAxis`, which handle the drawing of the
 # ticks and labels.  These are stored as instance variables
-# :attr:`!matplotlib.axes.Axes.xaxis` and
-# :attr:`!matplotlib.axes.Axes.yaxis`.  The ``XAxis`` and ``YAxis``
+# :attr:`~matplotlib.axes.Axes.xaxis` and
+# :attr:`~matplotlib.axes.Axes.yaxis`.  The ``XAxis`` and ``YAxis``
 # containers will be detailed below, but note that the ``Axes`` contains
 # many helper methods which forward calls on to the
 # :class:`~matplotlib.axis.Axis` instances, so you often do not need to
@@ -571,13 +572,13 @@ plt.show()
 # ==============    =========================================
 # Axes attribute    Description
 # ==============    =========================================
-# artists           An `~.artist.ArtistList` of `.Artist` instances
+# artists           An `.ArtistList` of `.Artist` instances
 # patch             `.Rectangle` instance for Axes background
-# collections       An `~.artist.ArtistList` of `.Collection` instances
-# images            An `~.artist.ArtistList` of `.AxesImage`
-# lines             An `~.artist.ArtistList` of `.Line2D` instances
-# patches           An `~.artist.ArtistList` of `.Patch` instances
-# texts             An `~.artist.ArtistList` of `.Text` instances
+# collections       An `.ArtistList` of `.Collection` instances
+# images            An `.ArtistList` of `.AxesImage`
+# lines             An `.ArtistList` of `.Line2D` instances
+# patches           An `.ArtistList` of `.Patch` instances
+# texts             An `.ArtistList` of `.Text` instances
 # xaxis             A `matplotlib.axis.XAxis` instance
 # yaxis             A `matplotlib.axis.YAxis` instance
 # ==============    =========================================
@@ -599,16 +600,40 @@ plt.show()
 # the ticks are placed and how they are represented as strings.
 #
 # Each ``Axis`` object contains a :attr:`~matplotlib.axis.Axis.label` attribute
-# (this is what `~.Axes.set_xlabel` / `~.Axes.set_ylabel` modifies internally)
-# as well as a list of major and minor ticks.  The ticks are
+# (this is what :mod:`.pyplot` modifies in calls to `~.pyplot.xlabel` and
+# `~.pyplot.ylabel`) as well as a list of major and minor ticks.  The ticks are
 # `.axis.XTick` and `.axis.YTick` instances, which contain the actual line and
 # text primitives that render the ticks and ticklabels.  Because the ticks are
-# dynamically created and modified as needed (e.g., when panning and zooming),
-# directly working on the ticks and their parts (tick lines, tick labels, grid lines)
-# is discouraged. Instead, the high-level concepts tick locators, tick formatters
-# and style configuration via `~.Axes.tick_params` should be used. See
-# :ref:`user_axes_ticks` for details.
-#
+# dynamically created as needed (e.g., when panning and zooming), you should
+# access the lists of major and minor ticks through their accessor methods
+# `.axis.Axis.get_major_ticks` and `.axis.Axis.get_minor_ticks`.  Although
+# the ticks contain all the primitives and will be covered below, ``Axis``
+# instances have accessor methods that return the tick lines, tick labels, tick
+# locations etc.:
+
+fig, ax = plt.subplots()
+axis = ax.xaxis
+axis.get_ticklocs()
+
+# %%
+
+axis.get_ticklabels()
+
+# %%
+# note there are twice as many ticklines as labels because by default there are
+# tick lines at the top and bottom but only tick labels below the xaxis;
+# however, this can be customized.
+
+axis.get_ticklines()
+
+# %%
+# And with the above methods, you only get lists of major ticks back by
+# default, but you can also ask for the minor ticks:
+
+axis.get_ticklabels(minor=True)
+axis.get_ticklines(minor=True)
+
+# %%
 # Here is a summary of some of the useful accessor methods of the ``Axis``
 # (these have corresponding setters where useful, such as
 # :meth:`~matplotlib.axis.Axis.set_major_formatter`.)
@@ -619,16 +644,82 @@ plt.show()
 # `~.Axis.get_scale`             The scale of the Axis, e.g., 'log' or 'linear'
 # `~.Axis.get_view_interval`     The interval instance of the Axis view limits
 # `~.Axis.get_data_interval`     The interval instance of the Axis data limits
+# `~.Axis.get_gridlines`         A list of grid lines for the Axis
 # `~.Axis.get_label`             The Axis label - a `.Text` instance
+# `~.Axis.get_offset_text`       The Axis offset text - a `.Text` instance
+# `~.Axis.get_ticklabels`        A list of `.Text` instances -
+#                                keyword minor=True|False
+# `~.Axis.get_ticklines`         A list of `.Line2D` instances -
+#                                keyword minor=True|False
+# `~.Axis.get_ticklocs`          A list of Tick locations -
+#                                keyword minor=True|False
 # `~.Axis.get_major_locator`     The `.ticker.Locator` instance for major ticks
 # `~.Axis.get_major_formatter`   The `.ticker.Formatter` instance for major
 #                                ticks
 # `~.Axis.get_minor_locator`     The `.ticker.Locator` instance for minor ticks
 # `~.Axis.get_minor_formatter`   The `.ticker.Formatter` instance for minor
 #                                ticks
-# `~.Axis.get_tick_params`       Styling of ticks, ticklabels and gridlines
+# `~.axis.Axis.get_major_ticks`  A list of `.Tick` instances for major ticks
+# `~.axis.Axis.get_minor_ticks`  A list of `.Tick` instances for minor ticks
 # `~.Axis.grid`                  Turn the grid on or off for the major or minor
 #                                ticks
 # =============================  ==============================================
 #
-# The full Axis API can be found at :doc:`/api/axis_api`.
+# Here is an example, not recommended for its beauty, which customizes
+# the Axes and Tick properties.
+
+# plt.figure creates a matplotlib.figure.Figure instance
+fig = plt.figure()
+rect = fig.patch  # a rectangle instance
+rect.set_facecolor('lightgoldenrodyellow')
+
+ax1 = fig.add_axes([0.1, 0.3, 0.4, 0.4])
+rect = ax1.patch
+rect.set_facecolor('lightslategray')
+
+
+for label in ax1.xaxis.get_ticklabels():
+    # label is a Text instance
+    label.set_color('red')
+    label.set_rotation(45)
+    label.set_fontsize(16)
+
+for line in ax1.yaxis.get_ticklines():
+    # line is a Line2D instance
+    line.set_color('green')
+    line.set_markersize(25)
+    line.set_markeredgewidth(3)
+
+plt.show()
+
+# %%
+# .. _tick-container:
+#
+# Tick containers
+# ---------------
+#
+# The :class:`matplotlib.axis.Tick` is the final container object in our
+# descent from the :class:`~matplotlib.figure.Figure` to the
+# :class:`~matplotlib.axes.Axes` to the :class:`~matplotlib.axis.Axis`
+# to the :class:`~matplotlib.axis.Tick`.  The ``Tick`` contains the tick
+# and grid line instances, as well as the label instances for the upper
+# and lower ticks.  Each of these is accessible directly as an attribute
+# of the ``Tick``.
+#
+# ==============  ==========================================================
+# Tick attribute  Description
+# ==============  ==========================================================
+# tick1line       A `.Line2D` instance
+# tick2line       A `.Line2D` instance
+# gridline        A `.Line2D` instance
+# label1          A `.Text` instance
+# label2          A `.Text` instance
+# ==============  ==========================================================
+#
+# Here is an example which sets the formatter for the right side ticks with
+# dollar signs and colors them green on the right side of the yaxis.
+#
+#
+# .. include:: ../gallery/ticks/dollar_ticks.rst
+#    :start-after: .. redirect-from:: /gallery/pyplots/dollar_ticks
+#    :end-before: .. admonition:: References

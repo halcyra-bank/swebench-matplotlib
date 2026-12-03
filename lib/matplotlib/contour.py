@@ -2,7 +2,6 @@
 Classes to support contour plotting and labelling for the Axes class.
 """
 
-from contextlib import ExitStack
 import functools
 import math
 from numbers import Integral
@@ -24,11 +23,24 @@ import matplotlib.font_manager as font_manager
 import matplotlib.cbook as cbook
 import matplotlib.patches as mpatches
 import matplotlib.transforms as mtransforms
-from . import artist
+
+
+@_api.deprecated("3.7", alternative="Text.set_transform_rotates_text")
+class ClabelText(Text):
+    """
+    Unlike the ordinary text, the get_rotation returns an updated
+    angle in the pixel coordinate assuming that the input rotation is
+    an angle in data coordinate (or whatever transform set).
+    """
+
+    def get_rotation(self):
+        new_angle, = self.get_transform().transform_angles(
+            [super().get_rotation()], [self.get_position()])
+        return new_angle
 
 
 def _contour_labeler_event_handler(cs, inline, inline_spacing, event):
-    canvas = cs.axes.get_figure(root=True).canvas
+    canvas = cs.axes.figure.canvas
     is_button = event.name == "button_press_event"
     is_key = event.name == "key_press_event"
     # Quit (even if not in infinite mode; this is consistent with
@@ -56,286 +68,8 @@ def _contour_labeler_event_handler(cs, inline, inline_spacing, event):
             canvas.draw()
 
 
-def _find_closest_point_on_path(xys, p):
-    """
-    Parameters
-    ----------
-    xys : (N, 2) array-like
-        Coordinates of vertices.
-    p : (float, float)
-        Coordinates of point.
-
-    Returns
-    -------
-    d2min : float
-        Minimum square distance of *p* to *xys*.
-    proj : (float, float)
-        Projection of *p* onto *xys*.
-    imin : (int, int)
-        Consecutive indices of vertices of segment in *xys* where *proj* is.
-        Segments are considered as including their end-points; i.e. if the
-        closest point on the path is a node in *xys* with index *i*, this
-        returns ``(i-1, i)``.  For the special case where *xys* is a single
-        point, this returns ``(0, 0)``.
-    """
-    if len(xys) == 1:
-        return (((p - xys[0]) ** 2).sum(), xys[0], (0, 0))
-    dxys = xys[1:] - xys[:-1]  # Individual segment vectors.
-    norms = (dxys ** 2).sum(axis=1)
-    norms[norms == 0] = 1  # For zero-length segment, replace 0/0 by 0/1.
-    rel_projs = np.clip(  # Project onto each segment in relative 0-1 coords.
-        ((p - xys[:-1]) * dxys).sum(axis=1) / norms,
-        0, 1)[:, None]
-    projs = xys[:-1] + rel_projs * dxys  # Projs. onto each segment, in (x, y).
-    d2s = ((projs - p) ** 2).sum(axis=1)  # Squared distances.
-    imin = np.argmin(d2s)
-    return (d2s[imin], projs[imin], (imin, imin+1))
-
-
-_docstring.interpd.register(contour_set_attributes=r"""
-Attributes
-----------
-levels : array
-    The values of the contour levels.
-
-layers : array
-    Same as levels for line contours; half-way between
-    levels for filled contours.  See ``ContourSet._process_colors``.
-""")
-
-
-@_docstring.interpd
-class ContourSet(mcoll.Collection):
-    """
-    Store a set of contour lines or filled regions.
-
-    User-callable method: `~.Axes.clabel`
-
-    Parameters
-    ----------
-    ax : `~matplotlib.axes.Axes`
-
-    levels : [level0, level1, ..., leveln]
-        A list of floating point numbers indicating the contour levels.
-
-    allsegs : [level0segs, level1segs, ...]
-        List of all the polygon segments for all the *levels*.
-        For contour lines ``len(allsegs) == len(levels)``, and for
-        filled contour regions ``len(allsegs) = len(levels)-1``. The lists
-        should look like ::
-
-            level0segs = [polygon0, polygon1, ...]
-            polygon0 = [[x0, y0], [x1, y1], ...]
-
-    allkinds : ``None`` or [level0kinds, level1kinds, ...]
-        Optional list of all the polygon vertex kinds (code types), as
-        described and used in Path. This is used to allow multiply-
-        connected paths such as holes within filled polygons.
-        If not ``None``, ``len(allkinds) == len(allsegs)``. The lists
-        should look like ::
-
-            level0kinds = [polygon0kinds, ...]
-            polygon0kinds = [vertexcode0, vertexcode1, ...]
-
-        If *allkinds* is not ``None``, usually all polygons for a
-        particular contour level are grouped together so that
-        ``level0segs = [polygon0]`` and ``level0kinds = [polygon0kinds]``.
-
-    **kwargs
-        Keyword arguments are as described in the docstring of
-        `~.Axes.contour`.
-
-    %(contour_set_attributes)s
-    """
-
-    def __init__(self, ax, *args,
-                 levels=None, filled=False, linewidths=None, linestyles=None,
-                 hatches=(None,), alpha=None, origin=None, extent=None,
-                 cmap=None, colors=None, norm=None, vmin=None, vmax=None,
-                 colorizer=None, extend='neither', antialiased=None, nchunk=0,
-                 locator=None, transform=None, negative_linestyles=None,
-                 **kwargs):
-        """
-        Draw contour lines or filled regions, depending on
-        whether keyword arg *filled* is ``False`` (default) or ``True``.
-
-        Call signature::
-
-            ContourSet(ax, levels, allsegs, [allkinds], **kwargs)
-
-        Parameters
-        ----------
-        ax : `~matplotlib.axes.Axes`
-            The `~.axes.Axes` object to draw on.
-
-        levels : [level0, level1, ..., leveln]
-            A list of floating point numbers indicating the contour
-            levels.
-
-        allsegs : [level0segs, level1segs, ...]
-            List of all the polygon segments for all the *levels*.
-            For contour lines ``len(allsegs) == len(levels)``, and for
-            filled contour regions ``len(allsegs) = len(levels)-1``. The lists
-            should look like ::
-
-                level0segs = [polygon0, polygon1, ...]
-                polygon0 = [[x0, y0], [x1, y1], ...]
-
-        allkinds : [level0kinds, level1kinds, ...], optional
-            Optional list of all the polygon vertex kinds (code types), as
-            described and used in Path. This is used to allow multiply-
-            connected paths such as holes within filled polygons.
-            If not ``None``, ``len(allkinds) == len(allsegs)``. The lists
-            should look like ::
-
-                level0kinds = [polygon0kinds, ...]
-                polygon0kinds = [vertexcode0, vertexcode1, ...]
-
-            If *allkinds* is not ``None``, usually all polygons for a
-            particular contour level are grouped together so that
-            ``level0segs = [polygon0]`` and ``level0kinds = [polygon0kinds]``.
-
-        **kwargs
-            Keyword arguments are as described in the docstring of
-            `~.Axes.contour`.
-        """
-        if antialiased is None and filled:
-            # Eliminate artifacts; we are not stroking the boundaries.
-            antialiased = False
-            # The default for line contours will be taken from the
-            # LineCollection default, which uses :rc:`lines.antialiased`.
-        super().__init__(
-            antialiaseds=antialiased,
-            alpha=alpha,
-            transform=transform,
-            colorizer=colorizer,
-        )
-        self.axes = ax
-        self.levels = levels
-        self.filled = filled
-        self.hatches = hatches
-        self.origin = origin
-        self.extent = extent
-        self.colors = colors
-        self.extend = extend
-
-        self.nchunk = nchunk
-        self.locator = locator
-
-        if "color" in kwargs:
-            raise _api.kwarg_error("ContourSet.__init__", "color")
-
-        if colorizer:
-            self._set_colorizer_check_keywords(colorizer, cmap=cmap,
-                                               norm=norm, vmin=vmin,
-                                               vmax=vmax, colors=colors)
-            norm = colorizer.norm
-            cmap = colorizer.cmap
-        if (isinstance(norm, mcolors.LogNorm)
-                or isinstance(self.locator, ticker.LogLocator)):
-            self.logscale = True
-            if norm is None:
-                norm = mcolors.LogNorm()
-        else:
-            self.logscale = False
-
-        _api.check_in_list([None, 'lower', 'upper', 'image'], origin=origin)
-        if self.extent is not None and len(self.extent) != 4:
-            raise ValueError(
-                "If given, 'extent' must be None or (x0, x1, y0, y1)")
-        if self.colors is not None and cmap is not None:
-            raise ValueError('Either colors or cmap must be None')
-        if self.origin == 'image':
-            self.origin = mpl.rcParams['image.origin']
-
-        self._orig_linestyles = linestyles  # Only kept for user access.
-        self.negative_linestyles = mpl._val_or_rc(negative_linestyles,
-                                                  'contour.negative_linestyle')
-
-        kwargs = self._process_args(*args, **kwargs)
-        self._process_levels()
-
-        self._extend_min = self.extend in ['min', 'both']
-        self._extend_max = self.extend in ['max', 'both']
-        if self.colors is not None:
-            if mcolors.is_color_like(self.colors):
-                color_sequence = [self.colors]
-            else:
-                color_sequence = self.colors
-
-            ncolors = len(self.levels)
-            if self.filled:
-                ncolors -= 1
-            i0 = 0
-
-            # Handle the case where colors are given for the extended
-            # parts of the contour.
-
-            use_set_under_over = False
-            # if we are extending the lower end, and we've been given enough
-            # colors then skip the first color in the resulting cmap. For the
-            # extend_max case we don't need to worry about passing more colors
-            # than ncolors as ListedColormap will clip.
-            total_levels = (ncolors +
-                            int(self._extend_min) +
-                            int(self._extend_max))
-            if (len(color_sequence) == total_levels and
-                    (self._extend_min or self._extend_max)):
-                use_set_under_over = True
-                if self._extend_min:
-                    i0 = 1
-
-            cmap = mcolors.ListedColormap(
-                cbook._resize_sequence(color_sequence[i0:], ncolors),
-                under=(color_sequence[0]
-                       if use_set_under_over and self._extend_min else None),
-                over=(color_sequence[-1]
-                      if use_set_under_over and self._extend_max else None),
-            )
-
-        # label lists must be initialized here
-        self.labelTexts = []
-        self.labelCValues = []
-
-        self.set_cmap(cmap)
-        if norm is not None:
-            self.set_norm(norm)
-        with self.norm.callbacks.blocked(signal="changed"):
-            if vmin is not None:
-                self.norm.vmin = vmin
-            if vmax is not None:
-                self.norm.vmax = vmax
-        self.norm._changed()
-        self._process_colors()
-
-        if self._paths is None:
-            self._paths = self._make_paths_from_contour_generator()
-
-        if self.filled:
-            if linewidths is not None:
-                _api.warn_external('linewidths is ignored by contourf')
-            # Lower and upper contour levels.
-            lowers, uppers = self._get_lowers_and_uppers()
-            self.set(edgecolor="none")
-        else:
-            self.set(
-                facecolor="none",
-                linewidths=self._process_linewidths(linewidths),
-                linestyle=self._process_linestyles(linestyles),
-                label="_nolegend_",
-                # Default zorder taken from LineCollection, which is higher
-                # than for filled contours so that lines are displayed on top.
-                zorder=2,
-            )
-        self.set(**kwargs)  # Let user-set values override defaults.
-
-        self.axes.add_collection(self, autolim=False)
-        self.sticky_edges.x[:] = [self._mins[0], self._maxs[0]]
-        self.sticky_edges.y[:] = [self._mins[1], self._maxs[1]]
-        self.axes.update_datalim([self._mins, self._maxs])
-        self.axes.autoscale_view(tight=True)
-
-        self.changed()  # set the colors
+class ContourLabeler:
+    """Mixin to provide labelling capability to `.ContourSet`."""
 
     def clabel(self, levels=None, *,
                fontsize=None, inline=True, inline_spacing=5, fmt=None,
@@ -344,7 +78,8 @@ class ContourSet(mcoll.Collection):
         """
         Label a contour plot.
 
-        Adds labels to line contours in this `.ContourSet`.
+        Adds labels to line contours in this `.ContourSet` (which inherits from
+        this mixin class).
 
         Parameters
         ----------
@@ -353,10 +88,10 @@ class ContourSet(mcoll.Collection):
             a subset of ``cs.levels``. If not given, all levels are labeled.
 
         fontsize : str or float, default: :rc:`font.size`
-            Size in points or relative size e.g., 'small', 'x-large'.
+            Size in points or relative size e.g., 'smaller', 'x-large'.
             See `.Text.set_size` for accepted string values.
 
-        colors : :mpltype:`color` or colors or None, default: None
+        colors : color or colors or None, default: None
             The label colors:
 
             - If *None*, the color of each label matches the color of
@@ -411,7 +146,7 @@ class ContourSet(mcoll.Collection):
 
         use_clabeltext : bool, default: False
             If ``True``, use `.Text.set_transform_rotates_text` to ensure that
-            label rotation is updated whenever the Axes aspect changes.
+            label rotation is updated whenever the axes aspect changes.
 
         zorder : float or None, default: ``(2 + contour.get_zorder())``
             zorder of the contour labels.
@@ -420,37 +155,23 @@ class ContourSet(mcoll.Collection):
         -------
         labels
             A list of `.Text` instances for the labels.
-
-            Note: The returned Text instances should not be individually
-            removed or have their geometry modified, e.g. by changing text or font size.
-            If you need such a modification, remove the entire
-            `.ContourSet` and recreate it.
         """
 
-        if self.filled:
-            _api.warn_deprecated(
-                "3.11",
-                message="clabel() is not designed to be used with filled contours and "
-                        "may result in inconsistent plots. Applying clabel() to filled "
-                        "contours is thus deprecated since %(since)s. If you need "
-                        "labels with filled contours, instead draw contour lines "
-                        "using contour() in addition to contourf() and add the labels "
-                        "to the contour lines."
-            )
-
-        # Based on the input arguments, clabel() adds a list of "label
-        # specific" attributes to the ContourSet object.  These attributes are
-        # all of the form label* and names should be fairly self explanatory.
+        # clabel basically takes the input arguments and uses them to
+        # add a list of "label specific" attributes to the ContourSet
+        # object.  These attributes are all of the form label* and names
+        # should be fairly self explanatory.
         #
-        # Once these attributes are set, clabel passes control to the labels()
-        # method (for automatic label placement) or blocking_input_loop and
-        # _contour_labeler_event_handler (for manual label placement).
+        # Once these attributes are set, clabel passes control to the
+        # labels method (case of automatic label placement) or
+        # `BlockingContourLabeler` (case of manual label placement).
 
         if fmt is None:
             fmt = ticker.ScalarFormatter(useOffset=False)
             fmt.create_dummy_axis()
         self.labelFmt = fmt
         self._use_clabeltext = use_clabeltext
+        # Detect if manual selection is desired and remove from argument list.
         self.labelManual = manual
         self.rightside_up = rightside_up
         self._clabel_zorder = 2 + self.get_zorder() if zorder is None else zorder
@@ -477,14 +198,10 @@ class ContourSet(mcoll.Collection):
             self.labelMappable = self
             self.labelCValueList = np.take(self.cvalues, self.labelIndiceList)
         else:
-            # handling of explicit colors for labels:
-            # make labelCValueList contain integers [0, 1, 2, ...] and a cmap
-            # so that cmap(i) == colors[i]
-            num_levels = len(self.labelLevelList)
-            colors = cbook._resize_sequence(mcolors.to_rgba_array(colors), num_levels)
-            self.labelMappable = cm.ScalarMappable(
-                cmap=mcolors.ListedColormap(colors), norm=mcolors.NoNorm())
-            self.labelCValueList = list(range(num_levels))
+            cmap = mcolors.ListedColormap(colors, N=len(self.labelLevelList))
+            self.labelCValueList = list(range(len(self.labelLevelList)))
+            self.labelMappable = cm.ScalarMappable(cmap=cmap,
+                                                   norm=mcolors.NoNorm())
 
         self.labelXYs = []
 
@@ -497,14 +214,29 @@ class ContourSet(mcoll.Collection):
             if not inline:
                 print('Remove last label by clicking third mouse button.')
             mpl._blocking_input.blocking_input_loop(
-                self.axes.get_figure(root=True),
-                ["button_press_event", "key_press_event"],
+                self.axes.figure, ["button_press_event", "key_press_event"],
                 timeout=-1, handler=functools.partial(
                     _contour_labeler_event_handler,
                     self, inline, inline_spacing))
         else:
             self.labels(inline, inline_spacing)
 
+        return cbook.silent_list('text.Text', self.labelTexts)
+
+    @_api.deprecated("3.7", alternative="cs.labelTexts[0].get_font()")
+    @property
+    def labelFontProps(self):
+        return self._label_font_props
+
+    @_api.deprecated("3.7", alternative=(
+        "[cs.labelTexts[0].get_font().get_size()] * len(cs.labelLevelList)"))
+    @property
+    def labelFontSizeList(self):
+        return [self._label_font_props.get_size()] * len(self.labelLevelList)
+
+    @_api.deprecated("3.7", alternative="cs.labelTexts")
+    @property
+    def labelTextsList(self):
         return cbook.silent_list('text.Text', self.labelTexts)
 
     def print_label(self, linecontour, labelwidth):
@@ -521,12 +253,20 @@ class ContourSet(mcoll.Collection):
 
     def _get_nth_label_width(self, nth):
         """Return the width of the *nth* label, in pixels."""
-        fig = self.axes.get_figure(root=False)
-        renderer = fig.get_figure(root=True)._get_renderer()
+        fig = self.axes.figure
+        renderer = fig._get_renderer()
         return (Text(0, 0,
                      self.get_text(self.labelLevelList[nth], self.labelFmt),
                      figure=fig, fontproperties=self._label_font_props)
                 .get_window_extent(renderer).width)
+
+    @_api.deprecated("3.7", alternative="Artist.set")
+    def set_label_props(self, label, text, color):
+        """Set the label properties - color, fontsize, text."""
+        label.set_text(text)
+        label.set_color(color)
+        label.set_fontproperties(self._label_font_props)
+        label.set_clip_box(self.axes.bbox)
 
     def get_text(self, lev, fmt):
         """Get the text of the label."""
@@ -609,6 +349,9 @@ class ContourSet(mcoll.Collection):
         determine rotation and then to break contour if desired.  The extra spacing is
         taken into account when breaking the path, but not when computing the angle.
         """
+        if hasattr(self, "_old_style_split_collections"):
+            del self._old_style_split_collections  # Invalidate them.
+
         xys = path.vertices
         codes = path.codes
 
@@ -640,7 +383,7 @@ class ContourSet(mcoll.Collection):
         # If the path is closed, rotate it s.t. it starts at the label.
         is_closed_path = codes[stop - 1] == Path.CLOSEPOLY
         if is_closed_path:
-            cc_xys = np.concatenate([cc_xys[idx:-1], cc_xys[:idx+1]])
+            cc_xys = np.concatenate([xys[idx:-1], xys[:idx+1]])
             idx = 0
 
         # Like np.interp, but additionally vectorized over fp.
@@ -675,13 +418,8 @@ class ContourSet(mcoll.Collection):
         new_code_blocks = []
         if is_closed_path:
             if i0 != -1 and i1 != -1:
-                # This is probably wrong in the case that the entire contour would
-                # be discarded, but ensures that a valid path is returned and is
-                # consistent with behavior of mpl <3.8
-                points = cc_xys[i1:i0+1]
-                new_xy_blocks.extend([[(x1, y1)], points, [(x0, y0)]])
-                nlines = len(points) + 1
-                new_code_blocks.extend([[Path.MOVETO], [Path.LINETO] * nlines])
+                new_xy_blocks.extend([[(x1, y1)], cc_xys[i1:i0+1], [(x0, y0)]])
+                new_code_blocks.extend([[Path.MOVETO], [Path.LINETO] * (i0 + 2 - i1)])
         else:
             if i0 != -1:
                 new_xy_blocks.extend([cc_xys[:i0 + 1], [(x0, y0)]])
@@ -697,8 +435,99 @@ class ContourSet(mcoll.Collection):
 
         return angle, Path(xys, codes)
 
+    @_api.deprecated("3.8")
+    def calc_label_rot_and_inline(self, slc, ind, lw, lc=None, spacing=5):
+        """
+        Calculate the appropriate label rotation given the linecontour
+        coordinates in screen units, the index of the label location and the
+        label width.
+
+        If *lc* is not None or empty, also break contours and compute
+        inlining.
+
+        *spacing* is the empty space to leave around the label, in pixels.
+
+        Both tasks are done together to avoid calculating path lengths
+        multiple times, which is relatively costly.
+
+        The method used here involves computing the path length along the
+        contour in pixel coordinates and then looking approximately (label
+        width / 2) away from central point to determine rotation and then to
+        break contour if desired.
+        """
+
+        if lc is None:
+            lc = []
+        # Half the label width
+        hlw = lw / 2.0
+
+        # Check if closed and, if so, rotate contour so label is at edge
+        closed = _is_closed_polygon(slc)
+        if closed:
+            slc = np.concatenate([slc[ind:-1], slc[:ind + 1]])
+            if len(lc):  # Rotate lc also if not empty
+                lc = np.concatenate([lc[ind:-1], lc[:ind + 1]])
+            ind = 0
+
+        # Calculate path lengths
+        pl = np.zeros(slc.shape[0], dtype=float)
+        dx = np.diff(slc, axis=0)
+        pl[1:] = np.cumsum(np.hypot(dx[:, 0], dx[:, 1]))
+        pl = pl - pl[ind]
+
+        # Use linear interpolation to get points around label
+        xi = np.array([-hlw, hlw])
+        if closed:  # Look at end also for closed contours
+            dp = np.array([pl[-1], 0])
+        else:
+            dp = np.zeros_like(xi)
+
+        # Get angle of vector between the two ends of the label - must be
+        # calculated in pixel space for text rotation to work correctly.
+        (dx,), (dy,) = (np.diff(np.interp(dp + xi, pl, slc_col))
+                        for slc_col in slc.T)
+        rotation = np.rad2deg(np.arctan2(dy, dx))
+
+        if self.rightside_up:
+            # Fix angle so text is never upside-down
+            rotation = (rotation + 90) % 180 - 90
+
+        # Break contour if desired
+        nlc = []
+        if len(lc):
+            # Expand range by spacing
+            xi = dp + xi + np.array([-spacing, spacing])
+
+            # Get (integer) indices near points of interest; use -1 as marker
+            # for out of bounds.
+            I = np.interp(xi, pl, np.arange(len(pl)), left=-1, right=-1)
+            I = [np.floor(I[0]).astype(int), np.ceil(I[1]).astype(int)]
+            if I[0] != -1:
+                xy1 = [np.interp(xi[0], pl, lc_col) for lc_col in lc.T]
+            if I[1] != -1:
+                xy2 = [np.interp(xi[1], pl, lc_col) for lc_col in lc.T]
+
+            # Actually break contours
+            if closed:
+                # This will remove contour if shorter than label
+                if all(i != -1 for i in I):
+                    nlc.append(np.row_stack([xy2, lc[I[1]:I[0]+1], xy1]))
+            else:
+                # These will remove pieces of contour if they have length zero
+                if I[0] != -1:
+                    nlc.append(np.row_stack([lc[:I[0]+1], xy1]))
+                if I[1] != -1:
+                    nlc.append(np.row_stack([xy2, lc[I[1]:]]))
+
+            # The current implementation removes contours completely
+            # covered by labels.  Uncomment line below to keep
+            # original contour if this is the preferred behavior.
+            # if not len(nlc): nlc = [lc]
+
+        return rotation, nlc
+
     def add_label(self, x, y, rotation, lev, cvalue):
-        """Add a contour label, respecting whether *use_clabeltext* was set."""
+        """Add contour label without `.Text.set_transform_rotates_text`."""
         data_x, data_y = self.axes.transData.inverted().transform((x, y))
         t = Text(
             data_x, data_y,
@@ -709,15 +538,20 @@ class ContourSet(mcoll.Collection):
             color=self.labelMappable.to_rgba(cvalue, alpha=self.get_alpha()),
             fontproperties=self._label_font_props,
             clip_box=self.axes.bbox)
-        if self._use_clabeltext:
-            data_rotation, = self.axes.transData.inverted().transform_angles(
-                [rotation], [[x, y]])
-            t.set(rotation=data_rotation, transform_rotates_text=True)
         self.labelTexts.append(t)
         self.labelCValues.append(cvalue)
         self.labelXYs.append((x, y))
         # Add label to plot here - useful for manual mode label selection
         self.axes.add_artist(t)
+
+    def add_label_clabeltext(self, x, y, rotation, lev, cvalue):
+        """Add contour label with `.Text.set_transform_rotates_text`."""
+        self.add_label(x, y, rotation, lev, cvalue)
+        # Grab the last added text, and reconfigure its rotation.
+        t = self.labelTexts[-1]
+        data_rotation, = self.axes.transData.inverted().transform_angles(
+            [rotation], [[x, y]])
+        t.set(rotation=data_rotation, transform_rotates_text=True)
 
     def add_label_near(self, x, y, inline=True, inline_spacing=5,
                        transform=None):
@@ -744,8 +578,6 @@ class ContourSet(mcoll.Collection):
         if transform is None:
             transform = self.axes.transData
         if transform:
-            x = self.axes.convert_xunits(x)
-            y = self.axes.convert_yunits(y)
             x, y = transform.transform((x, y))
 
         idx_level_min, idx_vtx_min, proj = self._find_nearest_contour(
@@ -755,8 +587,8 @@ class ContourSet(mcoll.Collection):
         label_width = self._get_nth_label_width(level)
         rotation, path = self._split_path_and_get_label_rotation(
             path, idx_vtx_min, proj, label_width, inline_spacing)
-        self.add_label(*proj, rotation, self.labelLevelList[level],
-                       self.labelCValueList[level])
+        self.add_label(*proj, rotation, self.labelLevelList[idx_level_min],
+                       self.labelCValueList[idx_level_min])
 
         if inline:
             self._paths[idx_level_min] = path
@@ -768,6 +600,12 @@ class ContourSet(mcoll.Collection):
         t.remove()
 
     def labels(self, inline, inline_spacing):
+
+        if self._use_clabeltext:
+            add_label = self.add_label_clabeltext
+        else:
+            add_label = self.add_label
+
         for idx, (icon, lev, cvalue) in enumerate(zip(
                 self.labelIndiceList,
                 self.labelLevelList,
@@ -784,7 +622,7 @@ class ContourSet(mcoll.Collection):
                     rotation, path = self._split_path_and_get_label_rotation(
                         subpath, idx, (x, y),
                         label_width, inline_spacing)
-                    self.add_label(x, y, rotation, lev, cvalue)  # Really add label.
+                    add_label(x, y, rotation, lev, cvalue)  # Really add label.
                     if inline:  # If inline, add new contours
                         additions.append(path)
                 else:  # If not adding label, keep old path
@@ -797,23 +635,357 @@ class ContourSet(mcoll.Collection):
     def remove(self):
         super().remove()
         for text in self.labelTexts:
-            try:
-                text.remove()
-            except ValueError:
-                _api.warn_external(
-                    "Some labels were manually removed from the ContourSet. "
-                    "To remove labels cleanly, remove the entire ContourSet "
-                    "and recreate it.")
-        self.labelTexts.clear()
+            text.remove()
 
-    allsegs = property(lambda self: [
-        [subp.vertices for subp in p._iter_connected_components()]
-        for p in self.get_paths()])
-    allkinds = property(lambda self: [
-        [subp.codes for subp in p._iter_connected_components()]
-        for p in self.get_paths()])
+
+def _is_closed_polygon(X):
+    """
+    Return whether first and last object in a sequence are the same. These are
+    presumably coordinates on a polygonal curve, in which case this function
+    tests if that curve is closed.
+    """
+    return np.allclose(X[0], X[-1], rtol=1e-10, atol=1e-13)
+
+
+def _find_closest_point_on_path(xys, p):
+    """
+    Parameters
+    ----------
+    xys : (N, 2) array-like
+        Coordinates of vertices.
+    p : (float, float)
+        Coordinates of point.
+
+    Returns
+    -------
+    d2min : float
+        Minimum square distance of *p* to *xys*.
+    proj : (float, float)
+        Projection of *p* onto *xys*.
+    imin : (int, int)
+        Consecutive indices of vertices of segment in *xys* where *proj* is.
+        Segments are considered as including their end-points; i.e. if the
+        closest point on the path is a node in *xys* with index *i*, this
+        returns ``(i-1, i)``.  For the special case where *xys* is a single
+        point, this returns ``(0, 0)``.
+    """
+    if len(xys) == 1:
+        return (((p - xys[0]) ** 2).sum(), xys[0], (0, 0))
+    dxys = xys[1:] - xys[:-1]  # Individual segment vectors.
+    norms = (dxys ** 2).sum(axis=1)
+    norms[norms == 0] = 1  # For zero-length segment, replace 0/0 by 0/1.
+    rel_projs = np.clip(  # Project onto each segment in relative 0-1 coords.
+        ((p - xys[:-1]) * dxys).sum(axis=1) / norms,
+        0, 1)[:, None]
+    projs = xys[:-1] + rel_projs * dxys  # Projs. onto each segment, in (x, y).
+    d2s = ((projs - p) ** 2).sum(axis=1)  # Squared distances.
+    imin = np.argmin(d2s)
+    return (d2s[imin], projs[imin], (imin, imin+1))
+
+
+_docstring.interpd.update(contour_set_attributes=r"""
+Attributes
+----------
+ax : `~matplotlib.axes.Axes`
+    The Axes object in which the contours are drawn.
+
+collections : `.silent_list` of `.PathCollection`\s
+    The `.Artist`\s representing the contour. This is a list of
+    `.PathCollection`\s for both line and filled contours.
+
+levels : array
+    The values of the contour levels.
+
+layers : array
+    Same as levels for line contours; half-way between
+    levels for filled contours.  See ``ContourSet._process_colors``.
+""")
+
+
+@_docstring.dedent_interpd
+class ContourSet(ContourLabeler, mcoll.Collection):
+    """
+    Store a set of contour lines or filled regions.
+
+    User-callable method: `~.Axes.clabel`
+
+    Parameters
+    ----------
+    ax : `~matplotlib.axes.Axes`
+
+    levels : [level0, level1, ..., leveln]
+        A list of floating point numbers indicating the contour levels.
+
+    allsegs : [level0segs, level1segs, ...]
+        List of all the polygon segments for all the *levels*.
+        For contour lines ``len(allsegs) == len(levels)``, and for
+        filled contour regions ``len(allsegs) = len(levels)-1``. The lists
+        should look like ::
+
+            level0segs = [polygon0, polygon1, ...]
+            polygon0 = [[x0, y0], [x1, y1], ...]
+
+    allkinds : ``None`` or [level0kinds, level1kinds, ...]
+        Optional list of all the polygon vertex kinds (code types), as
+        described and used in Path. This is used to allow multiply-
+        connected paths such as holes within filled polygons.
+        If not ``None``, ``len(allkinds) == len(allsegs)``. The lists
+        should look like ::
+
+            level0kinds = [polygon0kinds, ...]
+            polygon0kinds = [vertexcode0, vertexcode1, ...]
+
+        If *allkinds* is not ``None``, usually all polygons for a
+        particular contour level are grouped together so that
+        ``level0segs = [polygon0]`` and ``level0kinds = [polygon0kinds]``.
+
+    **kwargs
+        Keyword arguments are as described in the docstring of
+        `~.Axes.contour`.
+
+    %(contour_set_attributes)s
+    """
+
+    def __init__(self, ax, *args,
+                 levels=None, filled=False, linewidths=None, linestyles=None,
+                 hatches=(None,), alpha=None, origin=None, extent=None,
+                 cmap=None, colors=None, norm=None, vmin=None, vmax=None,
+                 extend='neither', antialiased=None, nchunk=0, locator=None,
+                 transform=None, negative_linestyles=None, clip_path=None,
+                 **kwargs):
+        """
+        Draw contour lines or filled regions, depending on
+        whether keyword arg *filled* is ``False`` (default) or ``True``.
+
+        Call signature::
+
+            ContourSet(ax, levels, allsegs, [allkinds], **kwargs)
+
+        Parameters
+        ----------
+        ax : `~matplotlib.axes.Axes`
+            The `~.axes.Axes` object to draw on.
+
+        levels : [level0, level1, ..., leveln]
+            A list of floating point numbers indicating the contour
+            levels.
+
+        allsegs : [level0segs, level1segs, ...]
+            List of all the polygon segments for all the *levels*.
+            For contour lines ``len(allsegs) == len(levels)``, and for
+            filled contour regions ``len(allsegs) = len(levels)-1``. The lists
+            should look like ::
+
+                level0segs = [polygon0, polygon1, ...]
+                polygon0 = [[x0, y0], [x1, y1], ...]
+
+        allkinds : [level0kinds, level1kinds, ...], optional
+            Optional list of all the polygon vertex kinds (code types), as
+            described and used in Path. This is used to allow multiply-
+            connected paths such as holes within filled polygons.
+            If not ``None``, ``len(allkinds) == len(allsegs)``. The lists
+            should look like ::
+
+                level0kinds = [polygon0kinds, ...]
+                polygon0kinds = [vertexcode0, vertexcode1, ...]
+
+            If *allkinds* is not ``None``, usually all polygons for a
+            particular contour level are grouped together so that
+            ``level0segs = [polygon0]`` and ``level0kinds = [polygon0kinds]``.
+
+        **kwargs
+            Keyword arguments are as described in the docstring of
+            `~.Axes.contour`.
+        """
+        if antialiased is None and filled:
+            # Eliminate artifacts; we are not stroking the boundaries.
+            antialiased = False
+            # The default for line contours will be taken from the
+            # LineCollection default, which uses :rc:`lines.antialiased`.
+        super().__init__(
+            antialiaseds=antialiased,
+            alpha=alpha,
+            clip_path=clip_path,
+            transform=transform,
+        )
+        self.axes = ax
+        self.levels = levels
+        self.filled = filled
+        self.hatches = hatches
+        self.origin = origin
+        self.extent = extent
+        self.colors = colors
+        self.extend = extend
+
+        self.nchunk = nchunk
+        self.locator = locator
+        if (isinstance(norm, mcolors.LogNorm)
+                or isinstance(self.locator, ticker.LogLocator)):
+            self.logscale = True
+            if norm is None:
+                norm = mcolors.LogNorm()
+        else:
+            self.logscale = False
+
+        _api.check_in_list([None, 'lower', 'upper', 'image'], origin=origin)
+        if self.extent is not None and len(self.extent) != 4:
+            raise ValueError(
+                "If given, 'extent' must be None or (x0, x1, y0, y1)")
+        if self.colors is not None and cmap is not None:
+            raise ValueError('Either colors or cmap must be None')
+        if self.origin == 'image':
+            self.origin = mpl.rcParams['image.origin']
+
+        self._orig_linestyles = linestyles  # Only kept for user access.
+        self.negative_linestyles = negative_linestyles
+        # If negative_linestyles was not defined as a keyword argument, define
+        # negative_linestyles with rcParams
+        if self.negative_linestyles is None:
+            self.negative_linestyles = \
+                mpl.rcParams['contour.negative_linestyle']
+
+        kwargs = self._process_args(*args, **kwargs)
+        self._process_levels()
+
+        self._extend_min = self.extend in ['min', 'both']
+        self._extend_max = self.extend in ['max', 'both']
+        if self.colors is not None:
+            ncolors = len(self.levels)
+            if self.filled:
+                ncolors -= 1
+            i0 = 0
+
+            # Handle the case where colors are given for the extended
+            # parts of the contour.
+
+            use_set_under_over = False
+            # if we are extending the lower end, and we've been given enough
+            # colors then skip the first color in the resulting cmap. For the
+            # extend_max case we don't need to worry about passing more colors
+            # than ncolors as ListedColormap will clip.
+            total_levels = (ncolors +
+                            int(self._extend_min) +
+                            int(self._extend_max))
+            if (len(self.colors) == total_levels and
+                    (self._extend_min or self._extend_max)):
+                use_set_under_over = True
+                if self._extend_min:
+                    i0 = 1
+
+            cmap = mcolors.ListedColormap(self.colors[i0:None], N=ncolors)
+
+            if use_set_under_over:
+                if self._extend_min:
+                    cmap.set_under(self.colors[0])
+                if self._extend_max:
+                    cmap.set_over(self.colors[-1])
+
+        # label lists must be initialized here
+        self.labelTexts = []
+        self.labelCValues = []
+
+        self.set_cmap(cmap)
+        if norm is not None:
+            self.set_norm(norm)
+        if vmin is not None:
+            self.norm.vmin = vmin
+        if vmax is not None:
+            self.norm.vmax = vmax
+        self._process_colors()
+
+        if self._paths is None:
+            self._paths = self._make_paths_from_contour_generator()
+
+        if self.filled:
+            if linewidths is not None:
+                _api.warn_external('linewidths is ignored by contourf')
+            # Lower and upper contour levels.
+            lowers, uppers = self._get_lowers_and_uppers()
+            self.set(
+                edgecolor="none",
+                # Default zorder taken from Collection
+                zorder=kwargs.pop("zorder", 1),
+            )
+
+        else:
+            self.set(
+                facecolor="none",
+                linewidths=self._process_linewidths(linewidths),
+                linestyle=self._process_linestyles(linestyles),
+                # Default zorder taken from LineCollection, which is higher
+                # than for filled contours so that lines are displayed on top.
+                zorder=kwargs.pop("zorder", 2),
+                label="_nolegend_",
+            )
+
+        self.axes.add_collection(self, autolim=False)
+        self.sticky_edges.x[:] = [self._mins[0], self._maxs[0]]
+        self.sticky_edges.y[:] = [self._mins[1], self._maxs[1]]
+        self.axes.update_datalim([self._mins, self._maxs])
+        self.axes.autoscale_view(tight=True)
+
+        self.changed()  # set the colors
+
+        if kwargs:
+            _api.warn_external(
+                'The following kwargs were not used by contour: ' +
+                ", ".join(map(repr, kwargs))
+            )
+
+    allsegs = _api.deprecated("3.8", pending=True)(property(lambda self: [
+        p.vertices for c in self.collections for p in c.get_paths()]))
+    allkinds = _api.deprecated("3.8", pending=True)(property(lambda self: [
+        p.codes for c in self.collections for p in c.get_paths()]))
+    tcolors = _api.deprecated("3.8")(property(lambda self: [
+        (tuple(rgba),) for rgba in self.to_rgba(self.cvalues, self.alpha)]))
+    tlinewidths = _api.deprecated("3.8")(property(lambda self: [
+        (w,) for w in self.get_linewidths()]))
     alpha = property(lambda self: self.get_alpha())
     linestyles = property(lambda self: self._orig_linestyles)
+
+    @_api.deprecated("3.8", alternative="set_antialiased or get_antialiased",
+                     addendum="Note that get_antialiased returns an array.")
+    @property
+    def antialiased(self):
+        return all(self.get_antialiased())
+
+    @antialiased.setter
+    def antialiased(self, aa):
+        self.set_antialiased(aa)
+
+    @_api.deprecated("3.8")
+    @property
+    def collections(self):
+        # On access, make oneself invisible and instead add the old-style collections
+        # (one PathCollection per level).  We do not try to further split contours into
+        # connected components as we already lost track of what pairs of contours need
+        # to be considered as single units to draw filled regions with holes.
+        if not hasattr(self, "_old_style_split_collections"):
+            self.set_visible(False)
+            fcs = self.get_facecolor()
+            ecs = self.get_edgecolor()
+            lws = self.get_linewidth()
+            lss = self.get_linestyle()
+            self._old_style_split_collections = []
+            for idx, path in enumerate(self._paths):
+                pc = mcoll.PathCollection(
+                    [path] if len(path.vertices) else [],
+                    alpha=self.get_alpha(),
+                    antialiaseds=self._antialiaseds[idx % len(self._antialiaseds)],
+                    transform=self.get_transform(),
+                    zorder=self.get_zorder(),
+                    label="_nolegend_",
+                    facecolor=fcs[idx] if len(fcs) else "none",
+                    edgecolor=ecs[idx] if len(ecs) else "none",
+                    linewidths=[lws[idx % len(lws)]],
+                    linestyles=[lss[idx % len(lss)]],
+                )
+                if self.filled:
+                    pc.set(hatch=self.hatches[idx % len(self.hatches)])
+                self._old_style_split_collections.append(pc)
+            for col in self._old_style_split_collections:
+                self.axes.add_collection(col)
+        return self._old_style_split_collections
 
     def get_transform(self):
         """Return the `.Transform` instance used by this ContourSet."""
@@ -886,72 +1058,11 @@ class ContourSet(mcoll.Collection):
 
         return artists, labels
 
-    def set_data(self, *args, **kwargs):
-        """
-        Set new data and recompute the contours.
-
-        Call signatures::
-
-            set_data(Z)
-            set_data(X, Y, Z)
-
-        This reuses the existing artist, which is faster than removing the
-        ``ContourSet`` and creating a new one, and keeps its styling and its
-        place in the draw tree.
-
-        .. versionadded:: 3.12
-
-        Parameters
-        ----------
-        *args
-            The new data, interpreted as by the function that created this
-            ``ContourSet``, i.e. `~.Axes.contour`, `~.Axes.contourf`,
-            `~.Axes.tricontour` or `~.Axes.tricontourf`.
-
-        **kwargs
-            Only the keywords of that function that control *how the contours are
-            computed* are accepted, and they keep their current values if not
-            given: *corner_mask*, *algorithm* and the *xunits*/*yunits* unit
-            keywords for `~.Axes.contour`, or *triangles* and *mask* for
-            `~.Axes.tricontour`. Keywords that control how the contours *look*
-            (*levels*, *colors*, *cmap*, *linewidths*, ...) raise `TypeError`; set
-            those with the corresponding `.Collection` setters, or create a new
-            ``ContourSet``.
-
-        Notes
-        -----
-        The *levels* are not recomputed; the new data is contoured at the
-        levels already in use, so that the colors and the colorbar stay
-        valid. Create a new ``ContourSet`` if you need different levels.
-
-        Existing contour labels are not moved. The Axes limits are not
-        rescaled, as for other artists' data setters.
-        """
-        # _process_args() both validates and mutates: by the time it can fail it has
-        # already rebound the levels, zmin/zmax and the contour generator, so a
-        # rejected call would otherwise leave the contour set half-updated.
-        with cbook._safe_state_update(self) as state:
-            kwargs = self._process_args(*args, **kwargs)
-            if kwargs:
-                raise TypeError(
-                    f"set_data() got unexpected keyword arguments {[*kwargs]}")
-            if not np.array_equal(state['levels'], self.levels):
-                # Only reachable through the ContourSet(ax, levels, allsegs)
-                # signature. Keeping the levels fixed is what lets us skip
-                # reprocessing the layers and the colors here, so enforce it rather
-                # than silently mismatching them.
-                raise ValueError("set_data() cannot change the contour levels")
-            if self._paths is state['_paths']:  # Not set by _process_args.
-                self._paths = self._make_paths_from_contour_generator()
-        self.sticky_edges.x[:] = [self._mins[0], self._maxs[0]]
-        self.sticky_edges.y[:] = [self._mins[1], self._maxs[1]]
-        self.stale = True
-
     def _process_args(self, *args, **kwargs):
         """
         Process *args* and *kwargs*; override in derived classes.
 
-        Must set self.levels, self.zmin and self.zmax, and update Axes limits.
+        Must set self.levels, self.zmin and self.zmax, and update axes limits.
         """
         self.levels = args[0]
         allsegs = args[1]
@@ -993,14 +1104,24 @@ class ContourSet(mcoll.Collection):
 
     def _make_paths_from_contour_generator(self):
         """Compute ``paths`` using C extension."""
-        cg = self._contour_generator
+        if self._paths is not None:
+            return self._paths
+        paths = []
         empty_path = Path(np.empty((0, 2)))
-        vertices_and_codes = (
-            map(cg.create_filled_contour, *self._get_lowers_and_uppers())
-            if self.filled else
-            map(cg.create_contour, self.levels))
-        return [Path(np.concatenate(vs), np.concatenate(cs)) if len(vs) else empty_path
-                for vs, cs in vertices_and_codes]
+        if self.filled:
+            lowers, uppers = self._get_lowers_and_uppers()
+            for level, level_upper in zip(lowers, uppers):
+                vertices, kinds = \
+                    self._contour_generator.create_filled_contour(
+                        level, level_upper)
+                paths.append(Path(np.concatenate(vertices), np.concatenate(kinds))
+                             if len(vertices) else empty_path)
+        else:
+            for level in self.levels:
+                vertices, kinds = self._contour_generator.create_contour(level)
+                paths.append(Path(np.concatenate(vertices), np.concatenate(kinds))
+                             if len(vertices) else empty_path)
+        return paths
 
     def _get_lowers_and_uppers(self):
         """
@@ -1033,29 +1154,12 @@ class ContourSet(mcoll.Collection):
             label.set_color(self.labelMappable.to_rgba(cv))
         super().changed()
 
-    def _ensure_locator_exists(self, N):
-        """
-        Set a locator on this ContourSet if it's not already set.
-
-        Parameters
-        ----------
-        N : int or None
-            If *N* is an int, it is used as the target number of levels.
-            Otherwise when *N* is None, a reasonable default is chosen;
-            for logscales the LogLocator chooses, N=7 is the default
-            otherwise.
-        """
-        if self.locator is None:
-            if self.logscale:
-                self.locator = ticker.LogLocator(numticks=N)
-            else:
-                if N is None:
-                    N = 7  # Hard coded default
-                self.locator = ticker.MaxNLocator(N + 1, min_n_ticks=1)
-
-    def _autolev(self):
+    def _autolev(self, N):
         """
         Select contour levels to span the data.
+
+        The target number of levels, *N*, is used only when the
+        scale is not log and default locator is used.
 
         We need two more levels for filled contours than for
         line contours, because for the latter we need to specify
@@ -1064,6 +1168,12 @@ class ContourSet(mcoll.Collection):
         one contour line, but two filled regions, and therefore
         three levels to provide boundaries for both regions.
         """
+        if self.locator is None:
+            if self.logscale:
+                self.locator = ticker.LogLocator()
+            else:
+                self.locator = ticker.MaxNLocator(N + 1, min_n_ticks=1)
+
         lev = self.locator.tick_values(self.zmin, self.zmax)
 
         try:
@@ -1091,21 +1201,22 @@ class ContourSet(mcoll.Collection):
         """
         Determine the contour levels and store in self.levels.
         """
-        levels_arg = self.levels
-        if levels_arg is None:
+        if self.levels is None:
             if args:
-                # Set if levels manually provided
                 levels_arg = args[0]
             elif np.issubdtype(z_dtype, bool):
-                # Set default values for bool data types
-                levels_arg = [0, .5, 1] if self.filled else [.5]
-
-        if isinstance(levels_arg, Integral) or levels_arg is None:
-            self._ensure_locator_exists(levels_arg)
-            self.levels = self._autolev()
+                if self.filled:
+                    levels_arg = [0, .5, 1]
+                else:
+                    levels_arg = [.5]
+            else:
+                levels_arg = 7  # Default, hard-wired.
+        else:
+            levels_arg = self.levels
+        if isinstance(levels_arg, Integral):
+            self.levels = self._autolev(levels_arg)
         else:
             self.levels = np.asarray(levels_arg, np.float64)
-
         if self.filled and len(self.levels) < 2:
             raise ValueError("Filled contours require at least 2 levels.")
         if len(self.levels) > 1 and np.min(np.diff(self.levels)) <= 0.0:
@@ -1266,21 +1377,19 @@ class ContourSet(mcoll.Collection):
 
         for idx_level in indices:
             path = self._paths[idx_level]
-            idx_vtx_start = 0
-            for subpath in path._iter_connected_components():
-                if not len(subpath.vertices):
-                    continue
-                lc = self.get_transform().transform(subpath.vertices)
-                d2, proj, leg = _find_closest_point_on_path(lc, xy)
-                if d2 < d2min:
-                    d2min = d2
-                    idx_level_min = idx_level
-                    idx_vtx_min = leg[1] + idx_vtx_start
-                    proj_min = proj
-                idx_vtx_start += len(subpath)
+            if not len(path.vertices):
+                continue
+            lc = self.get_transform().transform(path.vertices)
+            d2, proj, leg = _find_closest_point_on_path(lc, xy)
+            if d2 < d2min:
+                d2min = d2
+                idx_level_min = idx_level
+                idx_vtx_min = leg[1]
+                proj_min = proj
 
         return idx_level_min, idx_vtx_min, proj_min
 
+    @_api.deprecated("3.8")
     def find_nearest_contour(self, x, y, indices=None, pixel=True):
         """
         Find the point in the contour plot that is closest to ``(x, y)``.
@@ -1301,41 +1410,65 @@ class ContourSet(mcoll.Collection):
 
         Returns
         -------
-        path : int
-            The index of the path that is closest to ``(x, y)``.  Each path corresponds
-            to one contour level.
-        subpath : int
-            The index within that closest path of the subpath that is closest to
-            ``(x, y)``.  Each subpath corresponds to one unbroken contour line.
+        contour : `.Collection`
+            The contour that is closest to ``(x, y)``.
+        segment : int
+            The index of the `.Path` in *contour* that is closest to
+            ``(x, y)``.
         index : int
-            The index of the vertices within that subpath that are closest to
+            The index of the path segment in *segment* that is closest to
             ``(x, y)``.
         xmin, ymin : float
             The point in the contour plot that is closest to ``(x, y)``.
         d2 : float
             The squared distance from ``(xmin, ymin)`` to ``(x, y)``.
         """
-        segment = index = d2 = None
 
-        with ExitStack() as stack:
-            if not pixel:
-                # _find_nearest_contour works in pixel space. We want axes space, so
-                # effectively disable the transformation here by setting to identity.
-                stack.enter_context(self._cm_set(
-                    transform=mtransforms.IdentityTransform()))
+        # This function uses a method that is probably quite
+        # inefficient based on converting each contour segment to
+        # pixel coordinates and then comparing the given point to
+        # those coordinates for each contour.  This will probably be
+        # quite slow for complex contours, but for normal use it works
+        # sufficiently well that the time is not noticeable.
+        # Nonetheless, improvements could probably be made.
 
-            i_level, i_vtx, (xmin, ymin) = self._find_nearest_contour((x, y), indices)
+        if self.filled:
+            raise ValueError("Method does not support filled contours.")
 
-        if i_level is not None:
-            cc_cumlens = np.cumsum(
-                [*map(len, self._paths[i_level]._iter_connected_components())])
-            segment = cc_cumlens.searchsorted(i_vtx, "right")
-            index = i_vtx if segment == 0 else i_vtx - cc_cumlens[segment - 1]
-            d2 = (xmin-x)**2 + (ymin-y)**2
+        if indices is None:
+            indices = range(len(self.collections))
 
-        return (i_level, segment, index, xmin, ymin, d2)
+        d2min = np.inf
+        conmin = None
+        segmin = None
+        imin = None
+        xmin = None
+        ymin = None
 
-    @artist.allow_rasterization
+        point = np.array([x, y])
+
+        for icon in indices:
+            con = self.collections[icon]
+            trans = con.get_transform()
+            paths = con.get_paths()
+
+            for segNum, linepath in enumerate(paths):
+                lc = linepath.vertices
+                # transfer all data points to screen coordinates if desired
+                if pixel:
+                    lc = trans.transform(lc)
+
+                d2, xc, leg = _find_closest_point_on_path(lc, point)
+                if d2 < d2min:
+                    d2min = d2
+                    conmin = icon
+                    segmin = segNum
+                    imin = leg[1]
+                    xmin = xc[0]
+                    ymin = xc[1]
+
+        return (conmin, segmin, imin, xmin, ymin, d2min)
+
     def draw(self, renderer):
         paths = self._paths
         n_paths = len(paths)
@@ -1343,22 +1476,17 @@ class ContourSet(mcoll.Collection):
             super().draw(renderer)
             return
         # In presence of hatching, draw contours one at a time.
-        edgecolors = self.get_edgecolors()
-        if edgecolors.size == 0:
-            edgecolors = ("none",)
         for idx in range(n_paths):
-            with self._cm_set(
-                paths=[paths[idx]],
+            with cbook._setattr_cm(self, _paths=[paths[idx]]), self._cm_set(
                 hatch=self.hatches[idx % len(self.hatches)],
                 array=[self.get_array()[idx]],
                 linewidths=[self.get_linewidths()[idx % len(self.get_linewidths())]],
                 linestyles=[self.get_linestyles()[idx % len(self.get_linestyles())]],
-                edgecolors=edgecolors[idx % len(edgecolors)],
             ):
                 super().draw(renderer)
 
 
-@_docstring.interpd
+@_docstring.dedent_interpd
 class QuadContourSet(ContourSet):
     """
     Create and store a set of contour lines or filled regions.
@@ -1368,11 +1496,6 @@ class QuadContourSet(ContourSet):
 
     %(contour_set_attributes)s
     """
-
-    # Set on the first _process_args; a later call from set_data keeps these rather
-    # than falling back to the rcParams.
-    _algorithm = None
-    _corner_mask = None
 
     def _process_args(self, *args, corner_mask=None, algorithm=None, **kwargs):
         """
@@ -1391,22 +1514,18 @@ class QuadContourSet(ContourSet):
         else:
             import contourpy
 
-            algorithm = mpl._val_or_rc(
-                algorithm or self._algorithm, 'contour.algorithm')
+            if algorithm is None:
+                algorithm = mpl.rcParams['contour.algorithm']
             mpl.rcParams.validate["contour.algorithm"](algorithm)
             self._algorithm = algorithm
 
             if corner_mask is None:
                 if self._algorithm == "mpl2005":
                     # mpl2005 does not support corner_mask=True so if not
-                    # specifically requested then disable it, even when set_data
-                    # switches to it from an algorithm that had it enabled.
+                    # specifically requested then disable it.
                     corner_mask = False
-                elif self._corner_mask is not None:
-                    corner_mask = self._corner_mask
                 else:
                     corner_mask = mpl.rcParams['contour.corner_mask']
-
             self._corner_mask = corner_mask
 
             x, y, z = self._contour_args(args, kwargs)
@@ -1422,7 +1541,7 @@ class QuadContourSet(ContourSet):
             # if the transform is not trans data, and some part of it
             # contains transData, transform the xs and ys to data coordinates
             if (t != self.axes.transData and
-                    any(t.contains_branch_separately(self.axes.transData))):
+                    any(t.contains_branch_seperately(self.axes.transData))):
                 trans_to_data = t - self.axes.transData
                 pts = np.vstack([x.flat, y.flat]).T
                 transformed_pts = trans_to_data.transform(pts)
@@ -1548,7 +1667,7 @@ class QuadContourSet(ContourSet):
         return np.meshgrid(x, y)
 
 
-_docstring.interpd.register(contour_doc="""
+_docstring.interpd.update(contour_doc="""
 `.contour` and `.contourf` draw contour lines and filled contours,
 respectively.  Except as noted, function signatures and return values
 are the same for both versions.
@@ -1575,26 +1694,16 @@ Z : (M, N) array-like
 levels : int or array-like, optional
     Determines the number and positions of the contour lines / regions.
 
-    If an int *n*, use `~matplotlib.ticker.MaxNLocator`, which tries to
-    automatically choose no more than *n+2* "nice" contour level boundaries
-    between the minimum and maximum numeric values of *Z*. These boundaries
-    define where lines are drawn (for `contour`) or where filled regions
-    are separated (for `contourf`).
-
-    If not given, a reasonable default is chosen; for linear scales,
-    *n*=7 is the default.
+    If an int *n*, use `~matplotlib.ticker.MaxNLocator`, which tries
+    to automatically choose no more than *n+1* "nice" contour levels
+    between minimum and maximum numeric values of *Z*.
 
     If array-like, draw contour lines at the specified levels.
     The values must be in increasing order.
 
-    If not specified, a reasonable default is automatically chosen. For
-    linear scales, this corresponds to *levels=7*. For logarithmic
-    scales, `~matplotlib.ticker.LogLocator` is used instead.
-
 Returns
 -------
 `~.contour.QuadContourSet`
-    Use `.ContourSet.set_data` to recontour new data with the same artist.
 
 Other Parameters
 ----------------
@@ -1605,19 +1714,17 @@ corner_mask : bool, default: :rc:`contour.corner_mask`
     nearest those points are always masked out, other triangular
     corners comprising three unmasked points are contoured as usual.
 
-colors : :mpltype:`color` or list of :mpltype:`color`, optional
+colors : color string or sequence of colors, optional
     The colors of the levels, i.e. the lines for `.contour` and the
     areas for `.contourf`.
 
     The sequence is cycled for the levels in ascending order. If the
     sequence is shorter than the number of levels, it's repeated.
 
-    As a shortcut, a single color may be used in place of one-element lists, i.e.
-    ``'red'`` instead of ``['red']`` to color all levels with the same color.
-
-    .. versionchanged:: 3.10
-        Previously a single color had to be expressed as a string, but now any
-        valid color format may be passed.
+    As a shortcut, single color strings may be used in place of
+    one-element lists, i.e. ``'red'`` instead of ``['red']`` to color
+    all levels with the same color. This shortcut does only work for
+    color strings, not for other ways of specifying colors.
 
     By default (value *None*), the colormap specified by *cmap*
     will be used.
@@ -1637,10 +1744,6 @@ alpha : float, default: 1
 
     If *vmin* or *vmax* are not given, the default color scaling is based on
     *levels*.
-
-    This parameter is ignored if *colors* is set.
-
-%(colorizer_doc)s
 
     This parameter is ignored if *colors* is set.
 
@@ -1689,10 +1792,10 @@ extend : {'neither', 'both', 'min', 'max'}, default: 'neither'
 
         An existing `.QuadContourSet` does not get notified if
         properties of its colormap are changed. Therefore, an explicit
-        call `~.ContourSet.changed()` is needed after modifying the
+        call `.QuadContourSet.changed()` is needed after modifying the
         colormap. The explicit call can be left out, if a colorbar is
         assigned to the `.QuadContourSet` because it internally calls
-        `~.ContourSet.changed()`.
+        `.QuadContourSet.changed()`.
 
     Example::
 
@@ -1755,7 +1858,7 @@ negative_linestyles : {*None*, 'solid', 'dashed', 'dashdot', 'dotted'}, \
     specifies the line style for negative contours.
 
     If *negative_linestyles* is *None*, the default is taken from
-    :rc:`contour.negative_linestyle`.
+    :rc:`contour.negative_linestyles`.
 
     *negative_linestyles* can also be an iterable of the above strings
     specifying a set of linestyles to be used. If this iterable is shorter than
@@ -1766,6 +1869,8 @@ hatches : list[str], optional
 
     A list of cross hatch patterns to use on the filled areas.
     If None, no hatching will be added to the contour.
+    Hatching is supported in the PostScript, PDF, SVG and Agg
+    backends only.
 
 algorithm : {'mpl2005', 'mpl2014', 'serial', 'threaded'}, optional
     Which contouring algorithm to use to calculate the contour lines and
@@ -1783,13 +1888,6 @@ clip_path : `~matplotlib.patches.Patch` or `.Path` or `.TransformedPath`
 
 data : indexable object, optional
     DATA_PARAMETER_PLACEHOLDER
-
-rasterized : bool, optional
-    *Only applies to* `.contourf`.
-    Rasterize the contour plot when drawing vector graphics.  This can
-    speed up rendering and produce smaller files for large data sets.
-    See also :doc:`/gallery/misc/rasterization_demo`.
-
 
 Notes
 -----

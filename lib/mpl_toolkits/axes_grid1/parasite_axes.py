@@ -13,8 +13,7 @@ class ParasiteAxesBase:
         self.transAux = aux_transform
         self.set_viewlim_mode(viewlim_mode)
         kwargs["frameon"] = False
-        super().__init__(parent_axes.get_figure(root=False),
-                         parent_axes._position, **kwargs)
+        super().__init__(parent_axes.figure, parent_axes._position, **kwargs)
 
     def clear(self):
         super().clear()
@@ -24,9 +23,6 @@ class ParasiteAxesBase:
             "xlim_changed", self._sync_lims)
         self._parent_axes.callbacks._connect_picklable(
             "ylim_changed", self._sync_lims)
-
-    def get_axes_locator(self):
-        return self._parent_axes.get_axes_locator()
 
     def pick(self, mouseevent):
         # This most likely goes to Artist.pick (depending on axes_class given
@@ -109,7 +105,7 @@ class HostAxesBase:
         axes_class : subclass type of `~matplotlib.axes.Axes`, optional
             The `~.axes.Axes` subclass that is instantiated.  If None, the base
             class of the host axes is used.
-        **kwargs
+        kwargs
             Other parameters are forwarded to the parasite axes constructor.
         """
         if axes_class is None:
@@ -162,7 +158,6 @@ class HostAxesBase:
         will have ticks on the right.
         """
         ax = self._add_twin_axes(axes_class, sharex=self)
-        ax.yaxis.tick_right()
         self.axis["right"].set_visible(False)
         ax.axis["right"].set_visible(True)
         ax.axis["left", "top", "bottom"].set_visible(False)
@@ -176,7 +171,6 @@ class HostAxesBase:
         will have ticks on the top.
         """
         ax = self._add_twin_axes(axes_class, sharey=self)
-        ax.xaxis.tick_top()
         self.axis["top"].set_visible(False)
         ax.axis["top"].set_visible(True)
         ax.axis["left", "right", "bottom"].set_visible(False)
@@ -193,8 +187,6 @@ class HostAxesBase:
             aux_trans = mtransforms.IdentityTransform()
         ax = self._add_twin_axes(
             axes_class, aux_transform=aux_trans, viewlim_mode="transform")
-        ax.xaxis.tick_top()
-        ax.yaxis.tick_right()
         self.axis["top", "right"].set_visible(False)
         ax.axis["top", "right"].set_visible(True)
         ax.axis["left", "bottom"].set_visible(False)
@@ -223,7 +215,8 @@ class HostAxesBase:
         self.axis[tuple(restore)].set_visible(True)
         self.axis[tuple(restore)].toggle(ticklabels=False, label=False)
 
-    def get_tightbbox(self, renderer=None, *, call_axes_locator=True,
+    @_api.make_keyword_only("3.8", "call_axes_locator")
+    def get_tightbbox(self, renderer=None, call_axes_locator=True,
                       bbox_extra_artists=None):
         bbs = [
             *[ax.get_tightbbox(renderer, call_axes_locator=call_axes_locator)

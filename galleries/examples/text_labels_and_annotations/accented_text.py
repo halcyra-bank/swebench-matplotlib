@@ -1,7 +1,7 @@
 r"""
-=============
-Accented text
-=============
+=================================
+Using accented text in Matplotlib
+=================================
 
 Matplotlib supports accented characters via TeX mathtext or Unicode.
 

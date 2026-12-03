@@ -1,7 +1,7 @@
 """
-===========================================
-Programmatically control subplot adjustment
-===========================================
+===============================================
+Programmatically controlling subplot adjustment
+===============================================
 
 .. note::
 
@@ -83,12 +83,5 @@ plt.show()
 #    - `matplotlib.transforms.BboxBase.union`
 #    - `matplotlib.transforms.Transform.inverted`
 #    - `matplotlib.figure.Figure.subplots_adjust`
-#    - `matplotlib.gridspec.SubplotParams`
+#    - `matplotlib.figure.SubplotParams`
 #    - `matplotlib.backend_bases.FigureCanvasBase.mpl_connect`
-#
-# .. tags::
-#
-#    component: subplot
-#    plot-type: line
-#    styling: position
-#    level: advanced

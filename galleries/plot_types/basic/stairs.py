@@ -2,13 +2,8 @@
 ==============
 stairs(values)
 ==============
-Draw a stepwise constant function as a line or a filled plot.
 
-See `~matplotlib.axes.Axes.stairs` when plotting :math:`y` between
-:math:`(x_i, x_{i+1})`. For plotting :math:`y` at :math:`x`, see
-`~matplotlib.axes.Axes.step`.
-
-.. redirect-from:: /plot_types/basic/step
+See `~matplotlib.axes.Axes.stairs`.
 """
 import matplotlib.pyplot as plt
 import numpy as np

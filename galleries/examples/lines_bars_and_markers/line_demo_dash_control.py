@@ -1,7 +1,7 @@
 """
-===============================
-Dashed line style configuration
-===============================
+==============================
+Customizing dashed line styles
+==============================
 
 The dashing of a line is controlled via a dash sequence. It can be modified
 using `.Line2D.set_dashes`.
@@ -47,10 +47,3 @@ line3, = ax.plot(x, y - 0.4, dashes=[4, 4], gapcolor='tab:pink',
 
 ax.legend(handlelength=4)
 plt.show()
-
-# %%
-# .. tags::
-#
-#    styling: linestyle
-#    plot-type: line
-#    level: beginner

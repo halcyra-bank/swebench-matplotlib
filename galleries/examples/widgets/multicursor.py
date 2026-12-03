@@ -5,9 +5,9 @@ Multicursor
 
 Showing a cursor on multiple plots simultaneously.
 
-This example generates three Axes split over two different figures.  On
+This example generates three axes split over two different figures.  On
 hovering the cursor over data in one subplot, the values of that datapoint are
-shown in all Axes.
+shown in all axes.
 """
 
 import matplotlib.pyplot as plt
@@ -26,7 +26,7 @@ ax2.plot(t, s2)
 fig, ax3 = plt.subplots()
 ax3.plot(t, s3)
 
-multi = MultiCursor((ax1, ax2, ax3), color='r', lw=1)
+multi = MultiCursor(None, (ax1, ax2, ax3), color='r', lw=1)
 plt.show()
 
 # %%

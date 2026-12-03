@@ -1,7 +1,7 @@
 """
-===============
-Text properties
-===============
+=============
+Text Commands
+=============
 
 Plotting text of many different kinds.
 

@@ -1,6 +1,6 @@
 """
 ============
-Bezier curve
+Bezier Curve
 ============
 
 This example showcases the `~.patches.PathPatch` object to create a Bezier

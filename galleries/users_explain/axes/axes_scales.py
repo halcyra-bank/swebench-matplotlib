@@ -98,23 +98,25 @@ print(mscale.get_scale_names())
 # %%
 #
 
+todo = ['asinh', 'symlog', 'log', 'logit', ]
 fig, axs = plt.subplot_mosaic([['asinh', 'symlog'],
                                ['log', 'logit']], layout='constrained')
 
 x = np.arange(0, 1000)
 
-for name, ax in axs.items():
-    if name in ['asinh', 'symlog']:
+for td in todo:
+    ax = axs[td]
+    if td in ['asinh', 'symlog']:
         yy = x - np.mean(x)
-    elif name in ['logit']:
+    elif td in ['logit']:
         yy = (x-np.min(x))
         yy = yy / np.max(np.abs(yy))
     else:
         yy = x
 
     ax.plot(yy, yy)
-    ax.set_yscale(name)
-    ax.set_title(name)
+    ax.set_yscale(td)
+    ax.set_title(td)
 
 # %%
 # Optional arguments for scales
@@ -129,8 +131,9 @@ for name, ax in axs.items():
 fig, axs = plt.subplot_mosaic([['log', 'symlog']], layout='constrained',
                               figsize=(6.4, 3))
 
-for name, ax in axs.items():
-    if name in ['log']:
+for td in axs:
+    ax = axs[td]
+    if td in ['log']:
         ax.plot(x, x)
         ax.set_yscale('log', base=2)
         ax.set_title('log base=2')
@@ -171,7 +174,7 @@ ax.plot(t, s, '-', lw=2)
 ax.set_yscale('function', functions=(forward, inverse))
 ax.set_title('function: Mercator')
 ax.grid(True)
-ax.set_xlim(0, 180)
+ax.set_xlim([0, 180])
 ax.yaxis.set_minor_formatter(NullFormatter())
 ax.yaxis.set_major_locator(FixedLocator(np.arange(0, 90, 10)))
 

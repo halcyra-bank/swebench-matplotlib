@@ -1,6 +1,4 @@
-..
-    This page is required by sphinx-gallery,
-    but is not rendered in the final doc build.
+.. _users-guide-explain:
 
 ====================
 User guide tutorials

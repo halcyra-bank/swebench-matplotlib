@@ -1,59 +1,59 @@
 .. redirect-from:: /devel/documenting_mpl
-.. _write-documentation:
 
 .. _documenting-matplotlib:
 
-=============================
-Build and write documentation
-=============================
+===================
+Write documentation
+===================
 
-All documentation is built from the :file:`doc/` folder, but (as explained in this guide)
-some of these files are generated from inline docstrings or sphinx gallery files.
+Getting started
+===============
+
+General file structure
+----------------------
+
+All documentation is built from the :file:`doc/`.  The :file:`doc/`
+directory contains configuration files for Sphinx and reStructuredText
+(ReST_; ``.rst``) files that are rendered to documentation pages.
+
+Documentation is created in three ways.  First, API documentation
+(:file:`doc/api`) is created by Sphinx_ from
+the docstrings of the classes in the Matplotlib library.  Except for
+:file:`doc/api/api_changes/`,  ``.rst`` files in :file:`doc/api` are created
+when the documentation is built.  See :ref:`writing-docstrings` below.
+
+Second, our example pages, tutorials, and some of the narrative documentation
+are created by `Sphinx Gallery`_.  Sphinx Gallery converts example Python files
+to ``*.rst`` files with the result of Matplotlib plot calls as embedded images.
+See :ref:`writing-examples-and-tutorials` below.
+
+Third, Matplotlib has narrative docs written in ReST_ in subdirectories of
+:file:`doc/users/`.  If you would like to add new documentation that is suited
+to an ``.rst`` file rather than a gallery or tutorial example, choose an
+appropriate subdirectory to put it in, and add the file to the table of
+contents of :file:`index.rst` of the subdirectory.  See
+:ref:`writing-rest-pages` below.
 
 .. note::
 
   Don't directly edit the ``.rst`` files in :file:`doc/plot_types`,
-  :file:`doc/gallery`,  :file:`doc/tutorials`, :file:`doc/users/explain` and
-  :file:`doc/api` (except :file:`doc/api/next_api_changes/`).  Sphinx_ regenerates
+  :file:`doc/gallery`,  :file:`doc/tutorials`, and :file:`doc/api`
+  (excepting :file:`doc/api/api_changes/`).  Sphinx_ regenerates
   files in these directories when building documentation.
 
-Overview
-========
-Documentation is created in three ways. First, API documentation (:file:`doc/api`) is
-created by Sphinx_ from the docstrings of the classes in the Matplotlib library.  Except
-for :file:`doc/api/next_api_changes/`,  ``.rst`` files in :file:`doc/api` are created
-when the documentation is built.  See :ref:`writing-docstrings`.
+Set up the build
+----------------
 
-Second, our example pages, tutorials, and some of the user guide are created by
-`Sphinx Gallery`_.  Sphinx Gallery converts Python files in :file:`galleries` to
-``*.rst`` files that contain the results of Matplotlib plot calls as embedded images.
-See :ref:`writing-examples-and-tutorials`.
-
-Third, Matplotlib has informative documentation written in ReST in subdirectories of
-:file:`doc`. General and historical information about the project is in :file:`doc/project`,
-the installation guide is in :file:`doc/install`, and release notes are managed in
-:file:`doc/release`. Maintenance documentation is in :file:`doc/devel` and the website
-always redirects to the latest version of these documents. We also maintain a list of
-external resources in :file:`doc/users/resources/index.rst`. To improve these documents
-or add resources, see :ref:`writing-rest-pages`.
-
-Theme
------
-
-Matplotlib has a few subprojects that share the same navbar and style, so these
-are centralized as a sphinx theme at
-`mpl_sphinx_theme <https://github.com/matplotlib/mpl-sphinx-theme>`_.  Changes to the
-style or top bar should be made there to propagate across all subprojects.
-
-.. _build_docs:
-
-Build the docs
-==============
 The documentation for Matplotlib is generated from reStructuredText (ReST_)
-using the Sphinx_ documentation generation tool. To build the documentation you will
-need to :ref:`set up Matplotlib for development <installing_for_devs>`. Note in
+using the Sphinx_ documentation generation tool.
+
+To build the documentation you will need to
+:ref:`set up Matplotlib for development <installing_for_devs>`. Note in
 particular the :ref:`additional dependencies <doc-dependencies>` required to
 build the documentation.
+
+Build the docs
+--------------
 
 The documentation sources are found in the :file:`doc/` directory.
 The configuration file for Sphinx is :file:`doc/conf.py`. It controls which
@@ -64,83 +64,48 @@ used. To build the documentation in html format, cd into :file:`doc/` and run:
 
    make html
 
-.. note::
+Other useful invocations include
 
-   Since the documentation is very large, the first build may take 10-20 minutes,
-   depending on your machine.  Subsequent builds will be faster.
+.. code-block:: sh
 
-Build options
--------------
-Other useful invocations include:
+   # Build the html documentation, but skip generation of the gallery images to
+   # save time.
+   make html-noplot
 
-.. list-table::
-  :widths: 30 30 40
-  :header-rows: 1
-  :stub-columns: 1
+   # Build the html documentation, but skip specific subdirectories.  If a gallery
+   # directory is skipped, the gallery images are not generated.  The first
+   # time this is run, it creates ``.mpl_skip_subdirs.yaml`` which can be edited
+   # to add or remove subdirectories
+   make html-skip-subdirs
 
-  * - invocation
-    - description
-    - notes
-  * - ``make html-noplot``
-    - skip generation of the gallery images
-    -
-  * - ``make html-skip-subdirs``
-    - skip specific subdirectories
-    - If a gallery directory is skipped, the gallery images are not generated.  The first
-      time this is run, it creates ``.mpl_skip_subdirs.yaml`` which can be edited to add
-      or remove subdirectories
-  * - ``make clean``
-    - Delete built files.
-    - May help if you get errors about missing paths or broken links.
-  * - ``make latexpdf``
-    - Build pdf docs
-    -
+   # Delete built files.  May help if you get errors about missing paths or
+   # broken links.
+   make clean
+
+   # Build pdf docs.
+   make latexpdf
 
 The ``SPHINXOPTS`` variable is set to ``-W --keep-going`` by default to build
-the complete docs but exit with exit status 1 if there are warnings. To unset it, set
-the variable to a blank space. On Windows, set the options as environment variables.
+the complete docs but exit with exit status 1 if there are warnings.  To unset
+it, use
 
-.. tab-set::
-  :sync-group: category
+.. code-block:: sh
 
-  .. tab-item:: Linux & macOS
-    :sync: linux
-
-    .. code-block:: sh
-
-      make SPHINXOPTS= html
-
-  .. tab-ITEM:: Windows
-    :sync: windows
-
-    .. code-block:: bat
-
-      set SPHINXOPTS= & make html
+   make SPHINXOPTS= html
 
 You can use the ``O`` variable to set additional options:
 
-* ``O=-j4`` runs a parallel build with 4 processes.
-* ``O=-Dplot_formats=png:100`` saves figures in low resolution.
+* ``make O=-j4 html`` runs a parallel build with 4 processes.
+* ``make O=-Dplot_formats=png:100 html`` saves figures in low resolution.
 
-Multiple options can be combined, e.g:
+Multiple options can be combined, e.g. ``make O='-j4 -Dplot_formats=png:100'
+html``.
 
-.. tab-set::
-  :sync-group: category
+On Windows, set the options as environment variables, e.g.:
 
-  .. tab-item:: Linux & macOS
-    :sync: linux
+.. code-block:: bat
 
-    .. code-block:: sh
-
-      make SPHINXOPTS= O='-j4 -Dplot_formats=png:100' html
-
-  .. tab-ITEM:: Windows
-    :sync: windows
-
-    .. code-block:: bat
-
-      set SPHINXOPTS= & set O=-j4 -Dplot_formats=png:100 & make html
-
+   set SPHINXOPTS= & set O=-j4 -Dplot_formats=png:100 & make html
 
 Show locally built docs
 -----------------------
@@ -152,11 +117,10 @@ for opening them in your default browser is:
 
    make show
 
-
 .. _writing-rest-pages:
 
-reStructuredText pages
-======================
+Write ReST pages
+================
 
 Most documentation is either in the docstrings of individual
 classes and methods, in explicit ``.rst`` files, or in examples and tutorials.
@@ -168,21 +132,76 @@ a good introduction into using ReST. More complete information is available in
 the `reStructuredText reference documentation
 <https://docutils.sourceforge.io/rst.html#reference-documentation>`_.
 
-See the :doc:`style guide <style_guide>` for the  ReST conventions used in the Matplotlib documentation.
+This section contains additional information and conventions how ReST is used
+in the Matplotlib documentation.
+
+Formatting and style conventions
+--------------------------------
+
+It is useful to strive for consistency in the Matplotlib documentation.  Here
+are some formatting and style conventions that are used.
+
+Section formatting
+~~~~~~~~~~~~~~~~~~
+
+Use `sentence case <https://apastyle.apa.org/style-grammar-guidelines/capitalization/sentence-case>`__
+``Upper lower`` for section titles, e.g., ``Possible hangups`` rather than
+``Possible Hangups``.
+
+We aim to follow the recommendations from the
+`Python documentation <https://devguide.python.org/documenting/#sections>`_
+and the `Sphinx reStructuredText documentation <https://www.sphinx-doc.org/en/master/usage/restructuredtext/basics.html#sections>`_
+for section markup characters, i.e.:
+
+- ``#`` with overline, for parts. This is reserved for the main title in
+  ``index.rst``. All other pages should start with "chapter" or lower.
+- ``*`` with overline, for chapters
+- ``=``, for sections
+- ``-``, for subsections
+- ``^``, for subsubsections
+- ``"``, for paragraphs
+
+This may not yet be applied consistently in existing docs.
+
+Function arguments
+~~~~~~~~~~~~~~~~~~
+
+Function arguments and keywords within docstrings should be referred to using
+the ``*emphasis*`` role. This will keep Matplotlib's documentation consistent
+with Python's documentation:
+
+.. code-block:: rst
+
+  Here is a description of *argument*
+
+Do not use the ```default role```:
+
+.. code-block:: rst
+
+   Do not describe `argument` like this.  As per the next section,
+   this syntax will (unsuccessfully) attempt to resolve the argument as a
+   link to a class or method in the library.
+
+nor the ````literal```` role:
+
+.. code-block:: rst
+
+   Do not describe ``argument`` like this.
+
 
 .. _internal-section-refs:
 
-Cross-references
-----------------
+Refer to other documents and sections
+-------------------------------------
 
 Sphinx_ supports internal references_:
 
-==========  ==============================  ===========================================
-Role        Link target                     Representation in rendered HTML
-==========  ==============================  ===========================================
-|doc-dir|_  :ref:`page <link-pages>`        link to a page
-|ref-dir|_  :ref:`section <link-sections>`  link to an anchor associated with a heading
-==========  ==============================  ===========================================
+==========  ===============  ===========================================
+Role        Links target     Representation in rendered HTML
+==========  ===============  ===========================================
+|doc-dir|_  document         link to a page
+|ref-dir|_  reference label  link to an anchor associated with a heading
+==========  ===============  ===========================================
 
 .. The following is a hack to have a link with literal formatting
    See https://stackoverflow.com/a/4836544
@@ -192,53 +211,63 @@ Role        Link target                     Representation in rendered HTML
 .. |ref-dir| replace:: ``:ref:``
 .. _ref-dir: https://www.sphinx-doc.org/en/master/usage/restructuredtext/roles.html#role-ref
 
-.. _link-pages:
-
-Link to pages
-^^^^^^^^^^^^^
-
-To cross-link to another page, use the ``:doc:`` role. We generally prefer
-absolute paths, starting with ``/`` as the :file:`doc` root directory.
-
-Example:
+Examples:
 
 .. code-block:: rst
 
-   See the :doc:`/install/index`
+   See the :doc:`/users/installing/index`
+
+   See the tutorial :ref:`quick_start`
+
+   See the example :doc:`/gallery/lines_bars_and_markers/simple_plot`
 
 will render as:
 
-  See the :doc:`/install/index`
+  See the :doc:`/users/installing/index`
 
-.. _link-sections:
+  See the tutorial :ref:`quick_start`
 
-Link to sections
-^^^^^^^^^^^^^^^^
+  See the example :doc:`/gallery/lines_bars_and_markers/simple_plot`
 
-Use hyphen-separated, descriptive names for reference labels.
-Do not encode the documentation hierarchy in the label as that may change;
-e.g. do not prefix all *User guide* labels with ``user-``.
-
-To cross-link a specific section, add a reference label ``.. _label-name:``
-before the section
+Sections can also be given reference labels.  For instance from the
+:doc:`/users/installing/index` link:
 
 .. code-block:: rst
 
-   .. _pr-author-guidelines:
+   .. _clean-install:
 
-   Summary for pull request authors
-   ================================
+   How to completely remove Matplotlib
+   ===================================
 
-and then link to it with ``:ref:`label-name```
+   Occasionally, problems with Matplotlib can be solved with a clean...
+
+and refer to it using the standard reference syntax:
 
 .. code-block:: rst
 
-   See the :ref:`pr-author-guidelines`
+   See :ref:`clean-install`
 
-This will render as:
+will give the following link: :ref:`clean-install`
 
-    See the :ref:`pr-author-guidelines`
+To maximize internal consistency in section labeling and references,
+use hyphen separated, descriptive labels for section references.
+Keep in mind that contents may be reorganized later, so
+avoid top level names in references like ``user`` or ``devel``
+or ``faq`` unless necessary, because for example the FAQ "what is a
+backend?" could later become part of the users guide, so the label:
 
+.. code-block:: rst
+
+   .. _what-is-a-backend:
+
+is better than:
+
+.. code-block:: rst
+
+   .. _faq-backend:
+
+In addition, since underscores are widely used by Sphinx itself, use
+hyphens to separate words.
 
 .. _referring-to-other-code:
 
@@ -264,10 +293,7 @@ target is unambiguous you can simply leave them out:
 
   `.LineCollection`
 
-and the link still works: `.LineCollection`. Note that you should typically include
-the leading dot. It tells Sphinx to look for the given name in the whole project.
-See also the explanation at `Sphinx: Cross-referencing Python objects
-<https://www.sphinx-doc.org/en/master/usage/domains/python.html#cross-referencing-python-objects>`_.
+and the link still works: `.LineCollection`.
 
 If there are multiple code elements with the same name (e.g. ``plot()`` is a
 method in multiple classes), you'll have to extend the definition:
@@ -307,8 +333,8 @@ commands::
 Include figures and files
 -------------------------
 
-Image files can directly be included in pages with the ``image::`` directive.
-e.g., :file:`galleries/users_explain/axes/constrainedlayout_guide.py` displays
+Image files can directly included in pages with the ``image::`` directive.
+e.g., :file:`tutorials/intermediate/constrainedlayout_guide.py` displays
 a couple of static images::
 
   # .. image:: /_static/constrained_layout_1b.png
@@ -331,49 +357,24 @@ Note that the python script that generates the plot is referred to, rather than
 any plot that is created.  Sphinx-gallery will provide the correct reference
 when the documentation is built.
 
-Move documentation
-------------------
-Sometimes it is desirable to move or consolidate documentation.  With no
-action this will lead to links either going dead (404) or pointing to old
-versions of the documentation. Instead, replace the old page
-with an html refresh that immediately redirects the viewer to the new
-page. So, for example we move ``/doc/topic/old_info.rst`` to
-``/doc/topic/new_info.rst``.  We remove ``/doc/topic/old_info.rst`` and
-in ``/doc/topic/new_info.rst`` we insert a ``redirect-from`` directive that
-tells sphinx to still make the old file with the html refresh/redirect in it
-(probably near the top of the file to make it noticeable)
+Tools for writing mathematical expressions
+------------------------------------------
 
-.. code-block:: rst
-
-   .. redirect-from:: /topic/old_info
-
-In the built docs this will yield an html file
-``/build/html/topic/old_info.html`` that has a refresh to ``new_info.html``.
-If the two files are in different subdirectories:
-
-.. code-block:: rst
-
-   .. redirect-from:: /old_topic/old_info2
-
-will yield an html file ``/build/html/old_topic/old_info2.html`` that has a
-(relative) refresh to ``../topic/new_info.html``.
-
-Use the full path for this directive, relative to the doc root at
-``https://matplotlib.org/stable/``.  So ``/old_topic/old_info2`` would be
-found by users at ``http://matplotlib.org/stable/old_topic/old_info2``.
-For clarity, do not use relative links.
-
+In most cases, you will likely want to use one of `Sphinx's builtin Math
+extensions <https://www.sphinx-doc.org/en/master/usage/extensions/math.html>`__.
+In rare cases we want the rendering of the mathematical text in the
+documentation html to exactly match with the rendering of the mathematical
+expression in the Matplotlib figure. In these cases, you can use the
+`matplotlib.sphinxext.mathmpl` Sphinx extension (See also the
+:doc:`../users/explain/text/mathtext` tutorial.)
 
 .. _writing-docstrings:
 
-API documentation
-=================
+Write docstrings
+================
 
-The API reference documentation describes the library interfaces, e.g. inputs, outputs,
-and expected behavior. Most of the API documentation is written in docstrings. These are
-comment blocks in source code that explain how the code works. All docstrings should
-conform to the `numpydoc docstring guide`_. Much of the ReST_ syntax discussed above
-(:ref:`writing-rest-pages`) can be used for links and references.
+Most of the API documentation is written in docstrings. These are comment
+blocks in source code that explain how the code works.
 
 .. note::
 
@@ -382,11 +383,11 @@ conform to the `numpydoc docstring guide`_. Much of the ReST_ syntax discussed a
    you may see in the source code. Pull requests updating docstrings to
    the current style are very welcome.
 
-The pages in :file:`doc/api` are purely technical definitions of
-layout; therefore new API reference documentation should be added to the module
-docstrings. This placement keeps all API reference documentation about a module in the
-same file. These module docstrings eventually populate the :file:`doc/api` directory
-and form the reference documentation for the library.
+All new or edited docstrings should conform to the `numpydoc docstring guide`_.
+Much of the ReST_ syntax discussed above (:ref:`writing-rest-pages`) can be
+used for links and references.  These docstrings eventually populate the
+:file:`doc/api` directory and form the reference documentation for the
+library.
 
 Example docstring
 -----------------
@@ -444,8 +445,7 @@ and the Sphinx_ documentation.  Some Matplotlib-specific formatting conventions
 to keep in mind:
 
 Quote positions
-^^^^^^^^^^^^^^^
-
+~~~~~~~~~~~~~~~
 The quotes for single line docstrings are on the same line (pydocstyle D200)::
 
     def get_linewidth(self):
@@ -461,8 +461,7 @@ The quotes for multi-line docstrings are on separate lines (pydocstyle D213)::
         """
 
 Function arguments
-^^^^^^^^^^^^^^^^^^
-
+~~~~~~~~~~~~~~~~~~
 Function arguments and keywords within docstrings should be referred to
 using the ``*emphasis*`` role. This will keep Matplotlib's documentation
 consistent with Python's documentation:
@@ -477,9 +476,9 @@ Do not use the ```default role``` or the ````literal```` role:
 
   Neither `argument` nor ``argument`` should be used.
 
-Quotes for strings
-^^^^^^^^^^^^^^^^^^
 
+Quotes for strings
+~~~~~~~~~~~~~~~~~~
 Matplotlib does not have a convention whether to use single-quotes or
 double-quotes.  There is a mixture of both in the current code.
 
@@ -496,16 +495,11 @@ slightly improve the rendered docs, they are cumbersome to type and difficult
 to read in plain-text docs.
 
 Parameter type descriptions
-^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
 The main goal for parameter type descriptions is to be readable and
 understandable by humans. If the possible types are too complex use a
 simplification for the type description and explain the type more
 precisely in the text.
-
-We do not use formal type annotation syntax for type descriptions in
-docstrings; e.g. we use ``list of str`` rather than  ``list[str]``; we
-use ``int or str`` rather than ``int | str`` or ``Union[int, str]``.
 
 Generally, the `numpydoc docstring guide`_ conventions apply. The following
 rules expand on them where the numpydoc conventions are not specific.
@@ -540,8 +534,7 @@ Non-numeric homogeneous sequences are described as lists, e.g.::
   list of `.Artist`
 
 Reference types
-^^^^^^^^^^^^^^^
-
+~~~~~~~~~~~~~~~
 Generally, the rules from referring-to-other-code_ apply. More specifically:
 
 Use full references ```~matplotlib.colors.Normalize``` with an
@@ -557,8 +550,7 @@ Use abbreviated links ```.Normalize``` in the text.
         A `.Normalize` instance is used to scale luminance data to 0, 1.
 
 Default values
-^^^^^^^^^^^^^^
-
+~~~~~~~~~~~~~~
 As opposed to the numpydoc guide, parameters need not be marked as
 *optional* if they have a simple default:
 
@@ -600,8 +592,7 @@ effect.
 
 
 ``See also`` sections
-^^^^^^^^^^^^^^^^^^^^^
-
+~~~~~~~~~~~~~~~~~~~~~
 Sphinx automatically links code elements in the definition blocks of ``See
 also`` sections. No need to use backticks there::
 
@@ -611,8 +602,7 @@ also`` sections. No need to use backticks there::
    axhline : horizontal line across the Axes
 
 Wrap parameter lists
-^^^^^^^^^^^^^^^^^^^^
-
+~~~~~~~~~~~~~~~~~~~~
 Long parameter lists should be wrapped using a ``\`` for continuation and
 starting on the new line without any indent (no indent because pydoc will
 parse the docstring and strip the line continuation so that indent would
@@ -637,8 +627,7 @@ Alternatively, you can describe the valid parameter values in a dedicated
 section of the docstring.
 
 rcParams
-^^^^^^^^
-
+~~~~~~~~
 rcParams can be referenced with the custom ``:rc:`` role:
 :literal:`:rc:\`foo\`` yields ``rcParams["foo"] = 'default'``, which is a link
 to the :file:`matplotlibrc` file description.
@@ -679,7 +668,7 @@ in that case, they can be documented as an ``.. ACCEPTS:`` block, e.g. for
 
 .. code-block:: python
 
-   def set_xlim(self, left=None, right=None):
+   def set_xlim(self, ...):
        """
        Set the x-axis view limits.
 
@@ -839,30 +828,10 @@ Plots can also be directly placed inside docstrings.  Details are in
 An advantage of this style over referencing an example script is that the
 code will also appear in interactive docstrings.
 
-.. _inheritance-diagrams:
-
-Generate inheritance diagrams
------------------------------
-
-Class inheritance diagrams can be generated with the Sphinx
-`inheritance-diagram`_ directive.
-
-.. _inheritance-diagram: https://www.sphinx-doc.org/en/master/usage/extensions/inheritance.html
-
-Example:
-
-.. code-block:: rst
-
-    .. inheritance-diagram:: matplotlib.patches matplotlib.lines matplotlib.text
-       :parts: 2
-
-.. inheritance-diagram:: matplotlib.patches matplotlib.lines matplotlib.text
-   :parts: 2
-
 .. _writing-examples-and-tutorials:
 
-Examples and tutorials
-======================
+Write examples and tutorials
+============================
 
 Examples and tutorials are Python scripts that are run by `Sphinx Gallery`_.
 Sphinx Gallery finds ``*.py`` files in source directories and runs the files to
@@ -888,6 +857,9 @@ these ``*.rst`` files from the source location to the build location (see
 
 In the Python files, to exclude an example from having a plot generated, insert
 "sgskip" somewhere in the filename.
+
+Format examples
+---------------
 
 The format of these files is relatively straightforward.  Properly
 formatted comment blocks are treated as ReST_ text, the code is
@@ -929,7 +901,7 @@ like:
 The first comment block is treated as ReST_ text.  The other comment blocks
 render as comments in :doc:`/gallery/lines_bars_and_markers/simple_plot`.
 
-Tutorials are made with the exact same mechanism, except they are longer and
+Tutorials are made with the exact same mechanism, except they are longer, and
 typically have more than one comment block (i.e. :ref:`quick_start`).  The
 first comment block can be the same as the example above.  Subsequent blocks of
 ReST text are delimited by the line ``# %%`` :
@@ -1009,18 +981,24 @@ reference should always be the second to mention; see the example above.
 Order examples
 --------------
 
-The order of the sections in :ref:`plot_types`, :ref:`tutorials` and :ref:`gallery`
-are determined through a custom Sphinx Gallery plugin in :file:`/doc/sphinxext/gallery_order.py`
-Configuration happens directly in that file.
+The order of the sections of the :ref:`tutorials` and the :ref:`gallery`, as
+well as the order of the examples within each section are determined in a
+two step process from within the :file:`/doc/sphinxext/gallery_order.py`:
 
-The order of examples within each gallery section is determined from a file
-:file:`gallery_order.txt` in each folder. If the file is missing, the examples
-are sorted alphabetically by filename.
+* *Explicit order*: This file contains a list of folders for the section order
+  and a list of examples for the subsection order. The order of the items
+  shown in the doc pages is the order those items appear in those lists.
+* *Implicit order*: If a folder or example is not in those lists, it will be
+  appended after the explicitly ordered items and all of those additional
+  items will be ordered by pathname (for the sections) or by filename
+  (for the subsections).
 
-:file:`gallery_order.txt` contains a list of example filenames (without the .py extension)
-in the desired order, with an optional '*' to indicate where not-listed examples should be
-placed. If '*' is not present, all examples must be listed, or an error will be raised.
-Use this if you want to ensure that a full order is intentionally maintained.
+As a consequence, if you want to let your example appear in a certain
+position in the gallery, extend those lists with your example.
+In case no explicit order is desired or necessary, still make sure
+to name your example consistently, i.e. use the main function or subject
+of the example as first word in the filename; e.g. an image example
+should ideally be named similar to :file:`imshow_mynewexample.py`.
 
 .. _raw_restructured_gallery:
 
@@ -1039,96 +1017,73 @@ subdirectory, but  :file:`galleries/users_explain/artists` has a mix of
 any ``*.rst`` files to a ``:toctree:``, either in the ``README.txt`` or in a
 manual ``index.rst``.
 
-Examples guidelines
--------------------
+Miscellaneous
+=============
 
-The gallery of examples contains visual demonstrations of matplotlib features. Gallery
-examples exist so that users can scan through visual examples. Unlike tutorials or user
-guides, gallery examples teach by demonstration, rather than by explanation or
-instruction.
+Move documentation
+------------------
 
-Gallery examples should contain a very brief description of *what* is being demonstrated
-and, when relevant, *how* it is achieved. Explanations should be brief, providing only
-the minimal context necessary for understanding the example. Cross-link related
-documentation (e.g. tutorials, user guides and API entries) and tag the example with
-related concepts.
+Sometimes it is desirable to move or consolidate documentation.  With no
+action this will lead to links either going dead (404) or pointing to old
+versions of the documentation.  Preferable is to replace the old page
+with an html refresh that immediately redirects the viewer to the new
+page. So, for example we move ``/doc/topic/old_info.rst`` to
+``/doc/topic/new_info.rst``.  We remove ``/doc/topic/old_info.rst`` and
+in ``/doc/topic/new_info.rst`` we insert a ``redirect-from`` directive that
+tells sphinx to still make the old file with the html refresh/redirect in it
+(probably near the top of the file to make it noticeable)
 
-Format
-^^^^^^
+.. code-block:: rst
 
-All :ref:`examples-index` should aim to follow these guidelines:
+   .. redirect-from:: /topic/old_info
 
-:Title: Describe content in a short sentence (approx. 1-6 words). Do not use *demo* as
-        this is implied by being an example. Avoid implied verbs such as *create*,
-        *make*, etc, e.g. *annotated heatmaps* is preferred to *create annotated
-        heatmaps*. Use the simple present tense when a verb is necessary, e.g. *Fill the
-        area between two curves*
+In the built docs this will yield an html file
+``/build/html/topic/old_info.html`` that has a refresh to ``new_info.html``.
+If the two files are in different subdirectories:
 
-:Description: In a short paragraph (approx 1-3 sentences) describe what visualization
-              technique is being demonstrated and how library features are used to
-              execute the technique, e.g. *Set bar color and bar label entries using the
-              color and label parameters of ~Axes.bar*
+.. code-block:: rst
 
-:Plot: Clearly demonstrate the subject and, when possible, show edge cases and different
-       applications. While the plot should be visually appealing, prioritize keeping the
-       plot uncluttered.
+   .. redirect-from:: /old_topic/old_info2
 
-:Code: Write the minimum necessary to showcase the feature that is the focus of the
-       example. Avoid custom styling and annotation (titles, legends, colors, etc.)
-       when it will not improve the clarity of the example.
+will yield an html file ``/build/html/old_topic/old_info2.html`` that has a
+(relative) refresh to ``../topic/new_info.html``.
 
-       Use short comments sparingly to describe what hard to follow parts of code are
-       doing. When more context or explanation is required, add a text paragraph before
-       the code example.
-
-:doc:`/gallery/misc/bbox_intersect` demonstrates the point of visual examples.
-This example is "messy" in that it's hard to categorize, but the gallery is the right
-spot for it because it makes sense to find it by visual search
-
-:doc:`/gallery/images_contours_and_fields/colormap_interactive_adjustment` is an
-example of a good descriptive title that briefly summarizes how the showcased
-library features are used to implement the demonstrated visualization technique.
-
-:doc:`/gallery/lines_bars_and_markers/lines_with_ticks_demo` is an example of having a
-minimal amount of code necessary to showcase the feature. The lack of extraneous code
-makes it easier for the reader to map which parts of code correspond to which parts of
-the plot.
-
-Figure size
-^^^^^^^^^^^
-When customizing figure sizes, we aim to avoid downscaling in rendered HTML docs.
-The current width limit (induced by *pydata-sphinx-theme*) is 720px, i.e.
-``figsize=(7.2, ...)``, or 896px if the page does not have subsections and
-thus does not have the "On this page" navigation on the right-hand side.
+Use the full path for this directive, relative to the doc root at
+``https://matplotlib.org/stable/``.  So ``/old_topic/old_info2`` would be
+found by users at ``http://matplotlib.org/stable/old_topic/old_info2``.
+For clarity, do not use relative links.
 
 
-Plot types guidelines
----------------------
+.. _inheritance-diagrams:
 
-The :ref:`plot_types` gallery provides an overview of the types of visualizations that
-Matplotlib provides out of the box, meaning that there is a high-level API for
-generating each type of chart. Additions to this gallery are generally discouraged
-because this gallery is heavily curated and tightly scoped to methods on
-`matplotlib.axes.Axes`.
+Generate inheritance diagrams
+-----------------------------
 
-Format
-^^^^^^
-:title: Method signature with required arguments, e.g. ``plot(x, y)``
-:description: In one sentence, describe the visualization that the method produces and
-              link to the API documentation, e.g. *Draws a bar chart. See ~Axes.bar*.
-              When necessary, add an additional sentence explaining the use case for
-              this function vs a very similar one, e.g. stairs vs step.
-:plot: Use data with a self explanatory structure to illustrate the type of data this
-       plotting method is typically used for.
-:code: The code should be about 5-10 lines with minimal customization. Plots in
-       this gallery use the ``_mpl-gallery`` stylesheet for a uniform aesthetic.
+Class inheritance diagrams can be generated with the Sphinx
+`inheritance-diagram`_ directive.
 
-Website analytics
-=================
+.. _inheritance-diagram: https://www.sphinx-doc.org/en/master/usage/extensions/inheritance.html
 
-Analytics of our hosted documentation https://matplotlib.org is available at
-https://views.scientific-python.org/matplotlib.org.
+Example:
 
+.. code-block:: rst
+
+    .. inheritance-diagram:: matplotlib.patches matplotlib.lines matplotlib.text
+       :parts: 2
+
+.. inheritance-diagram:: matplotlib.patches matplotlib.lines matplotlib.text
+   :parts: 2
+
+
+Navbar and style
+----------------
+
+Matplotlib has a few subprojects that share the same navbar and style, so these
+are centralized as a sphinx theme at
+`mpl_sphinx_theme <https://github.com/matplotlib/mpl-sphinx-theme>`_.  Changes to the
+style or topbar should be made there to propagate across all subprojects.
+
+.. TODO: Add section about uploading docs
 
 .. _ReST: https://docutils.sourceforge.io/rst.html
 .. _Sphinx: http://www.sphinx-doc.org

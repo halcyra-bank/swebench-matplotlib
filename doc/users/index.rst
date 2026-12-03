@@ -19,11 +19,6 @@ Using Matplotlib
 
             explain/quick_start
 
-        .. toctree::
-            :maxdepth: 1
-
-            faq.rst
-
     .. grid-item-card::
         :padding: 2
 
@@ -54,12 +49,6 @@ Using Matplotlib
 
     .. grid-item-card::
         :padding: 2
-
-        .. toctree::
-            :maxdepth: 1
-            :includehidden:
-
-            explain/configuration
 
         .. toctree::
             :maxdepth: 2
@@ -103,10 +92,9 @@ Using Matplotlib
 
             explain/toolkits/index
 
-
 .. toctree::
     :hidden:
 
+    explain/index
     getting_started/index
-    ../install/index
-    glossary
+    installing/index

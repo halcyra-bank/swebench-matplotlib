@@ -1,7 +1,7 @@
 """
-==================================================
-Create boxes from error bars using PatchCollection
-==================================================
+====================================================
+Creating boxes from error bars using PatchCollection
+====================================================
 
 In this example, we snazz up a pretty standard error bar plot by adding
 a rectangle patch defined by the limits of the bars in both the x- and
@@ -51,7 +51,7 @@ def make_error_boxes(ax, xdata, ydata, xerror, yerror, facecolor='r',
     pc = PatchCollection(errorboxes, facecolor=facecolor, alpha=alpha,
                          edgecolor=edgecolor)
 
-    # Add collection to Axes
+    # Add collection to axes
     ax.add_collection(pc)
 
     # Plot errorbars
@@ -61,7 +61,7 @@ def make_error_boxes(ax, xdata, ydata, xerror, yerror, facecolor='r',
     return artists
 
 
-# Create figure and Axes
+# Create figure and axes
 fig, ax = plt.subplots(1)
 
 # Call function to create error boxes
@@ -70,14 +70,6 @@ _ = make_error_boxes(ax, x, y, xerr, yerr)
 plt.show()
 
 # %%
-#
-#
-# .. tags::
-#
-#    plot-type: errorbar
-#    component: rectangle
-#    component: patchcollection
-#    domain: statistics
 #
 # .. admonition:: References
 #

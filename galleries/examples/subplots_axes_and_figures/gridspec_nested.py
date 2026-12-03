@@ -1,6 +1,4 @@
 """
-.. redirect-from:: /gallery/userdemo/demo_gridspec06
-
 ================
 Nested Gridspecs
 ================
@@ -9,7 +7,7 @@ GridSpecs can be nested, so that a subplot from a parent GridSpec can
 set the position for a nested grid of subplots.
 
 Note that the same functionality can be achieved more directly with
-`~.Figure.subfigures`; see
+`~.FigureBase.subfigures`; see
 :doc:`/gallery/subplots_axes_and_figures/subfigures`.
 
 """
@@ -46,9 +44,3 @@ plt.suptitle("GridSpec Inside GridSpec")
 format_axes(fig)
 
 plt.show()
-
-# %%
-# .. tags::
-#
-#    component: subplot
-#    level: intermediate

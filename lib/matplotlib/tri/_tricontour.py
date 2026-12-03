@@ -5,7 +5,7 @@ from matplotlib.contour import ContourSet
 from matplotlib.tri._triangulation import Triangulation
 
 
-@_docstring.interpd
+@_docstring.dedent_interpd
 class TriContourSet(ContourSet):
     """
     Create and store a set of contour lines or filled regions for
@@ -42,7 +42,7 @@ class TriContourSet(ContourSet):
             self._maxs = args[0]._maxs
         else:
             from matplotlib import _tri
-            tri, z, kwargs = self._contour_args(args, kwargs)
+            tri, z = self._contour_args(args, kwargs)
             C = _tri.TriContourGenerator(tri.get_cpp_triangulation(), z)
             self._mins = [tri.x.min(), tri.y.min()]
             self._maxs = [tri.x.max(), tri.y.max()]
@@ -76,12 +76,10 @@ class TriContourSet(ContourSet):
             func = 'contourf' if self.filled else 'contour'
             raise ValueError(f'Cannot {func} log of negative values.')
         self._process_contour_level_args(args, z.dtype)
-        # Return kwargs with the triangulation parameters removed; the caller must
-        # not see e.g. *triangles* again, or it ends up in Collection.set().
-        return (tri, z, kwargs)
+        return (tri, z)
 
 
-_docstring.interpd.register(_tricontour_doc="""
+_docstring.interpd.update(_tricontour_doc="""
 Draw contour %%(type)s on an unstructured triangular grid.
 
 Call signatures::
@@ -132,7 +130,7 @@ Returns
 
 Other Parameters
 ----------------
-colors : :mpltype:`color` or list of :mpltype:`color`, optional
+colors : color string or sequence of colors, optional
     The colors of the levels, i.e., the contour %%(type)s.
 
     The sequence is cycled for the levels in ascending order. If the sequence
@@ -220,7 +218,7 @@ antialiased : bool, optional
 
 
 @_docstring.Substitution(func='tricontour', type='lines')
-@_docstring.interpd
+@_docstring.dedent_interpd
 def tricontour(ax, *args, **kwargs):
     """
     %(_tricontour_doc)s
@@ -249,7 +247,7 @@ def tricontour(ax, *args, **kwargs):
 
 
 @_docstring.Substitution(func='tricontourf', type='regions')
-@_docstring.interpd
+@_docstring.dedent_interpd
 def tricontourf(ax, *args, **kwargs):
     """
     %(_tricontour_doc)s
@@ -257,6 +255,8 @@ def tricontourf(ax, *args, **kwargs):
     hatches : list[str], optional
         A list of crosshatch patterns to use on the filled areas.
         If None, no hatching will be added to the contour.
+        Hatching is supported in the PostScript, PDF, SVG and Agg
+        backends only.
 
     Notes
     -----

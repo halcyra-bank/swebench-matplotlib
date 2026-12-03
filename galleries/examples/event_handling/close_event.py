@@ -1,6 +1,6 @@
 """
 ===========
-Close event
+Close Event
 ===========
 
 Example to show connecting events that occur when the figure closes.

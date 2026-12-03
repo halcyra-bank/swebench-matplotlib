@@ -1,7 +1,7 @@
 """
-===========
-Asinh scale
-===========
+============
+Asinh Demo
+============
 
 Illustration of the `asinh <.scale.AsinhScale>` axis scaling,
 which uses the transformation

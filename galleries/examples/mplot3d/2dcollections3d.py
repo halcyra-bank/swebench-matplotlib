@@ -46,9 +46,3 @@ ax.set_zlabel('Z')
 ax.view_init(elev=20., azim=-35, roll=0)
 
 plt.show()
-
-# %%
-# .. tags::
-#    plot-type: 3D, plot-type: scatter, plot-type: line,
-#    component: axes,
-#    level: intermediate

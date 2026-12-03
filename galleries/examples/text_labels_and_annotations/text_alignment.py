@@ -4,8 +4,7 @@ Text alignment
 ==============
 
 Texts are aligned relative to their anchor point depending on the properties
-``horizontalalignment`` (default: ``left``) and ``verticalalignment``
-(default: ``baseline``.)
+``horizontalalignment`` and ``verticalalignment``.
 
 .. redirect-from:: /gallery/pyplots/text_layout
 

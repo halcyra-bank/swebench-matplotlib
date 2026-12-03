@@ -1,11 +1,9 @@
 """
 ==========
-Ribbon box
+Ribbon Box
 ==========
 
 """
-
-from PIL import Image
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -18,9 +16,8 @@ from matplotlib.transforms import Bbox, BboxTransformTo, TransformedBbox
 
 class RibbonBox:
 
-    # Image.open reads this image as 8-bit; divide by 255 to convert to 0-1.
-    original_image = np.asarray(Image.open(
-        cbook.get_sample_data("Minduka_Present_Blue_Pack.png"))) / 255
+    original_image = plt.imread(
+        cbook.get_sample_data("Minduka_Present_Blue_Pack.png"))
     cut_location = 70
     b_and_h = original_image[:, :, 2:3]
     color = original_image[:, :, 2:3] - original_image[:, :, 0:1]
@@ -52,7 +49,7 @@ class RibbonBoxImage(AxesImage):
         self._ribbonbox = RibbonBox(color)
         self.set_transform(BboxTransformTo(bbox))
 
-    def draw(self, renderer):
+    def draw(self, renderer, *args, **kwargs):
         stretch_factor = self._bbox.height / self._bbox.width
 
         ny = int(stretch_factor*self._ribbonbox.nx)
@@ -60,7 +57,7 @@ class RibbonBoxImage(AxesImage):
             arr = self._ribbonbox.get_stretched_image(stretch_factor)
             self.set_array(arr)
 
-        super().draw(renderer)
+        super().draw(renderer, *args, **kwargs)
 
 
 def main():

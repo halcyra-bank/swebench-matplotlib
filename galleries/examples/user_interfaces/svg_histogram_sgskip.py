@@ -9,7 +9,7 @@ are hidden or shown by clicking on legend markers.
 The interactivity is encoded in ecmascript (javascript) and inserted in
 the SVG code in a post-processing step. To render the image, open it in
 a web browser. SVG is supported in most web browsers used by Linux and
-macOS users. Windows IE9 supports SVG, but earlier versions do not.
+OSX users. Windows IE9 supports SVG, but earlier versions do not.
 
 Notes
 -----
@@ -32,7 +32,6 @@ throughout the generated SVG.
 Author: david.huard@gmail.com
 
 """
-# sphinx_gallery_thumbnail_path = '_static/svg_histogram.svg'
 
 
 from io import BytesIO

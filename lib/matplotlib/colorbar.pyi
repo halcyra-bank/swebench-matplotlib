@@ -1,7 +1,6 @@
 import matplotlib.spines as mspines
-from matplotlib import cm, collections, colors, contour, colorizer
+from matplotlib import cm, collections, colors, contour
 from matplotlib.axes import Axes
-from matplotlib.axis import Axis
 from matplotlib.backend_bases import RendererBase
 from matplotlib.patches import Patch
 from matplotlib.ticker import Locator, Formatter
@@ -13,15 +12,16 @@ from collections.abc import Sequence
 from typing import Any, Literal, overload
 from .typing import ColorType
 
-class _ColorbarSpine(mspines.Spine):
+class _ColorbarSpine(mspines.Spines):
     def __init__(self, axes: Axes): ...
-    def get_window_extent(self, renderer: RendererBase | None = ...) -> Bbox: ...
+    def get_window_extent(self, renderer: RendererBase | None = ...) -> Bbox:...
     def set_xy(self, xy: ArrayLike) -> None: ...
-    def draw(self, renderer: RendererBase | None) -> None: ...
+    def draw(self, renderer: RendererBase | None) -> None:...
+
 
 class Colorbar:
     n_rasterize: int
-    mappable: cm.ScalarMappable | colorizer.ColorizingArtist
+    mappable: cm.ScalarMappable
     ax: Axes
     alpha: float | None
     cmap: colors.Colormap
@@ -43,7 +43,7 @@ class Colorbar:
     def __init__(
         self,
         ax: Axes,
-        mappable: cm.ScalarMappable | colorizer.ColorizingArtist | None = ...,
+        mappable: cm.ScalarMappable | None = ...,
         *,
         cmap: str | colors.Colormap | None = ...,
         norm: colors.Normalize | None = ...,
@@ -63,8 +63,6 @@ class Colorbar:
         location: Literal["left", "right", "top", "bottom"] | None = ...
     ) -> None: ...
     @property
-    def long_axis(self) -> Axis: ...
-    @property
     def locator(self) -> Locator: ...
     @locator.setter
     def locator(self, loc: Locator) -> None: ...
@@ -80,7 +78,7 @@ class Colorbar:
     def minorformatter(self) -> Formatter: ...
     @minorformatter.setter
     def minorformatter(self, fmt: Formatter) -> None: ...
-    def update_normal(self, mappable: cm.ScalarMappable | None = ...) -> None: ...
+    def update_normal(self, mappable: cm.ScalarMappable) -> None: ...
     @overload
     def add_lines(self, CS: contour.ContourSet, erase: bool = ...) -> None: ...
     @overload
@@ -125,7 +123,7 @@ def make_axes(
     shrink: float = ...,
     aspect: float = ...,
     **kwargs
-) -> tuple[Axes, dict[str, Any]]: ...
+): ...
 def make_axes_gridspec(
     parent: Axes,
     *,
@@ -135,4 +133,4 @@ def make_axes_gridspec(
     shrink: float = ...,
     aspect: float = ...,
     **kwargs
-) -> tuple[Axes, dict[str, Any]]: ...
+): ...
