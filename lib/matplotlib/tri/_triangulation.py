@@ -1,5 +1,3 @@
-import sys
-
 import numpy as np
 
 from matplotlib import _api
@@ -28,7 +26,7 @@ class Triangulation:
         For each triangle, the indices of the three points that make
         up the triangle, ordered in an anticlockwise manner. If you want to
         take the *mask* into account, use `get_masked_triangles` instead.
-    mask : (ntri, 3) array of bool or None
+    mask : (ntri, 3) array of bool
         Masked out triangles.
     is_delaunay : bool
         Whether the Triangulation is a calculated Delaunay
@@ -57,8 +55,7 @@ class Triangulation:
         if triangles is None:
             # No triangulation specified, so use matplotlib._qhull to obtain
             # Delaunay triangulation.
-            self.triangles, self._neighbors = _qhull.delaunay(self.x, self.y,
-                                                              sys.flags.verbose)
+            self.triangles, self._neighbors = _qhull.delaunay(x, y)
             self.is_delaunay = True
         else:
             # Triangulation specified. Copy, since we may correct triangle
@@ -123,12 +120,8 @@ class Triangulation:
         from matplotlib import _tri
         if self._cpp_triangulation is None:
             self._cpp_triangulation = _tri.Triangulation(
-                # For unset arrays use empty tuple which has size of zero.
-                self.x, self.y, self.triangles,
-                self.mask if self.mask is not None else (),
-                self._edges if self._edges is not None else (),
-                self._neighbors if self._neighbors is not None else (),
-                not self.is_delaunay)
+                self.x, self.y, self.triangles, self.mask, self._edges,
+                self._neighbors, not self.is_delaunay)
         return self._cpp_triangulation
 
     def get_masked_triangles(self):
@@ -236,8 +229,7 @@ class Triangulation:
 
         # Set mask in C++ Triangulation.
         if self._cpp_triangulation is not None:
-            self._cpp_triangulation.set_mask(
-                self.mask if self.mask is not None else ())
+            self._cpp_triangulation.set_mask(self.mask)
 
         # Clear derived fields so they are recalculated when needed.
         self._edges = None

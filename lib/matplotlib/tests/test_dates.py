@@ -1,12 +1,12 @@
 import datetime
-import functools
-import zoneinfo
 
+import dateutil.tz
 import dateutil.rrule
+import functools
 import numpy as np
 import pytest
 
-from matplotlib import rc_context, style
+from matplotlib import _api, rc_context, style
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 from matplotlib.testing.decorators import image_comparison
@@ -69,26 +69,6 @@ def test_date2num_NaT_scalar(units):
     assert np.isnan(tmpl)
 
 
-def test_date2num_masked():
-    # Without tzinfo
-    base = datetime.datetime(2022, 12, 15)
-    dates = np.ma.array([base + datetime.timedelta(days=(2 * i))
-                         for i in range(7)], mask=[0, 1, 1, 0, 0, 0, 1])
-    npdates = mdates.date2num(dates)
-    np.testing.assert_array_equal(np.ma.getmask(npdates),
-                                  (False, True, True, False, False, False,
-                                   True))
-
-    # With tzinfo
-    base = datetime.datetime(2022, 12, 15, tzinfo=mdates.UTC)
-    dates = np.ma.array([base + datetime.timedelta(days=(2 * i))
-                         for i in range(7)], mask=[0, 1, 1, 0, 0, 0, 1])
-    npdates = mdates.date2num(dates)
-    np.testing.assert_array_equal(np.ma.getmask(npdates),
-                                  (False, True, True, False, False, False,
-                                   True))
-
-
 def test_date_empty():
     # make sure we do the right thing when told to plot dates even
     # if no date data has been presented, cf
@@ -140,7 +120,7 @@ def test_axhline():
     mdates._reset_epoch_test_example()
 
 
-@image_comparison(['date_axhspan.png'], style='mpl20')
+@image_comparison(['date_axhspan.png'])
 def test_date_axhspan():
     # test axhspan with date inputs
     t0 = datetime.datetime(2009, 1, 20)
@@ -152,7 +132,7 @@ def test_date_axhspan():
     fig.subplots_adjust(left=0.25)
 
 
-@image_comparison(['date_axvspan.png'], style='mpl20')
+@image_comparison(['date_axvspan.png'])
 def test_date_axvspan():
     # test axvspan with date inputs
     t0 = datetime.datetime(2000, 1, 20)
@@ -164,7 +144,7 @@ def test_date_axvspan():
     fig.autofmt_xdate()
 
 
-@image_comparison(['date_axhline.png'], style='mpl20')
+@image_comparison(['date_axhline.png'])
 def test_date_axhline():
     # test axhline with date inputs
     t0 = datetime.datetime(2009, 1, 20)
@@ -176,7 +156,7 @@ def test_date_axhline():
     fig.subplots_adjust(left=0.25)
 
 
-@image_comparison(['date_axvline.png'], style='mpl20')
+@image_comparison(['date_axvline.png'])
 def test_date_axvline():
     # test axvline with date inputs
     t0 = datetime.datetime(2000, 1, 20)
@@ -199,7 +179,7 @@ def test_too_many_date_ticks(caplog):
     tf = datetime.datetime(2000, 1, 20)
     fig, ax = plt.subplots()
     with pytest.warns(UserWarning) as rec:
-        ax.set_xlim(t0, tf, auto=True)
+        ax.set_xlim((t0, tf), auto=True)
         assert len(rec) == 1
         assert ('Attempting to set identical low and high xlims'
                 in str(rec[0].message))
@@ -226,7 +206,7 @@ def _new_epoch_decorator(thefunc):
     return wrapper
 
 
-@image_comparison(['RRuleLocator_bounds.png'], style='mpl20')
+@image_comparison(['RRuleLocator_bounds.png'])
 def test_RRuleLocator():
     import matplotlib.testing.jpl_units as units
     units.register()
@@ -270,12 +250,12 @@ def test_RRuleLocator_close_minmax():
     assert list(map(str, mdates.num2date(loc.tick_values(d1, d2)))) == expected
 
 
-@image_comparison(['DateFormatter_fractionalSeconds.png'], style='mpl20')
+@image_comparison(['DateFormatter_fractionalSeconds.png'])
 def test_DateFormatter():
     import matplotlib.testing.jpl_units as units
     units.register()
 
-    # Let's make sure that DateFormatter will allow us to have tick marks
+    # Lets make sure that DateFormatter will allow us to have tick marks
     # at intervals of fractional seconds.
 
     t0 = datetime.datetime(2001, 1, 1, 0, 0, 0)
@@ -373,7 +353,7 @@ def test_drange():
     end = datetime.datetime(2011, 1, 2, tzinfo=mdates.UTC)
     delta = datetime.timedelta(hours=1)
     # We expect 24 values in drange(start, end, delta), because drange returns
-    # dates from a half open interval [start, end)
+    # dates from an half open interval [start, end)
     assert len(mdates.drange(start, end, delta)) == 24
 
     # Same if interval ends slightly earlier
@@ -636,46 +616,6 @@ def test_concise_formatter_show_offset(t_delta, expected):
     assert formatter.get_offset() == expected
 
 
-def test_concise_formatter_show_offset_inverted():
-    # Test for github issue #28481
-    d1 = datetime.datetime(1997, 1, 1)
-    d2 = d1 + datetime.timedelta(days=60)
-
-    fig, ax = plt.subplots()
-    locator = mdates.AutoDateLocator()
-    formatter = mdates.ConciseDateFormatter(locator)
-    ax.xaxis.set_major_locator(locator)
-    ax.xaxis.set_major_formatter(formatter)
-    ax.invert_xaxis()
-
-    ax.plot([d1, d2], [0, 0])
-    fig.canvas.draw()
-    assert formatter.get_offset() == '1997-Jan'
-
-
-def test_concise_converter_stays():
-    # This test demonstrates problems introduced by gh-23417 (reverted in gh-25278)
-    # In particular, downstream libraries like Pandas had their designated converters
-    # overridden by actions like setting xlim (or plotting additional points using
-    # stdlib/numpy dates and string date representation, which otherwise work fine with
-    # their date converters)
-    # While this is a bit of a toy example that would be unusual to see it demonstrates
-    # the same ideas (namely having a valid converter already applied that is desired)
-    # without introducing additional subclasses.
-    # See also discussion at gh-25219 for how Pandas was affected
-    x = [datetime.datetime(2000, 1, 1), datetime.datetime(2020, 2, 20)]
-    y = [0, 1]
-    fig, ax = plt.subplots()
-    ax.plot(x, y)
-    # Bypass Switchable date converter
-    conv = mdates.ConciseDateConverter()
-    with pytest.warns(UserWarning, match="already has a converter"):
-        ax.xaxis.set_converter(conv)
-    assert ax.xaxis.units is None
-    ax.set_xlim(*x)
-    assert ax.xaxis.get_converter() == conv
-
-
 def test_offset_changes():
     fig, ax = plt.subplots()
 
@@ -890,13 +830,13 @@ def test_auto_date_locator_intmult_tz():
         locator.axis.set_view_interval(*mdates.date2num([date1, date2]))
         return locator
 
-    results = ([datetime.timedelta(weeks=52*20),
-                ['1996-01-01 00:00:00-08:00', '1998-01-01 00:00:00-08:00',
-                 '2000-01-01 00:00:00-08:00', '2002-01-01 00:00:00-08:00',
-                 '2004-01-01 00:00:00-08:00', '2006-01-01 00:00:00-08:00',
-                 '2008-01-01 00:00:00-08:00', '2010-01-01 00:00:00-08:00',
-                 '2012-01-01 00:00:00-08:00', '2014-01-01 00:00:00-08:00',
-                 '2016-01-01 00:00:00-08:00']
+    results = ([datetime.timedelta(weeks=52*200),
+                ['1980-01-01 00:00:00-08:00', '2000-01-01 00:00:00-08:00',
+                 '2020-01-01 00:00:00-08:00', '2040-01-01 00:00:00-08:00',
+                 '2060-01-01 00:00:00-08:00', '2080-01-01 00:00:00-08:00',
+                 '2100-01-01 00:00:00-08:00', '2120-01-01 00:00:00-08:00',
+                 '2140-01-01 00:00:00-08:00', '2160-01-01 00:00:00-08:00',
+                 '2180-01-01 00:00:00-08:00', '2200-01-01 00:00:00-08:00']
                 ],
                [datetime.timedelta(weeks=52),
                 ['1997-01-01 00:00:00-08:00', '1997-02-01 00:00:00-08:00',
@@ -943,7 +883,7 @@ def test_auto_date_locator_intmult_tz():
                 ]
                )
 
-    tz = zoneinfo.ZoneInfo('Canada/Pacific')
+    tz = dateutil.tz.gettz('Canada/Pacific')
     d1 = datetime.datetime(1997, 1, 1, tzinfo=tz)
     for t_delta, expected in results:
         with rc_context({'_internal.classic_mode': False}):
@@ -953,7 +893,7 @@ def test_auto_date_locator_intmult_tz():
             assert st == expected
 
 
-@image_comparison(['date_inverted_limit.png'], style='mpl20')
+@image_comparison(['date_inverted_limit.png'])
 def test_date_inverted_limit():
     # test ax hline with date inputs
     t0 = datetime.datetime(2009, 1, 20)
@@ -969,7 +909,7 @@ def test_date_inverted_limit():
 def _test_date2num_dst(date_range, tz_convert):
     # Timezones
 
-    BRUSSELS = zoneinfo.ZoneInfo('Europe/Brussels')
+    BRUSSELS = dateutil.tz.gettz('Europe/Brussels')
     UTC = mdates.UTC
 
     # Create a list of timezone-aware datetime objects in UTC
@@ -1053,7 +993,6 @@ def test_date2num_dst():
     _test_date2num_dst(date_range, tz_convert)
 
 
-@pytest.mark.xfail(reason="github #32521")
 def test_date2num_dst_pandas(pd):
     # Test for github issue #3896, but in date2num around DST transitions
     # with a timezone-aware pandas date_range object.
@@ -1073,8 +1012,8 @@ def _test_rrulewrapper(attach_tz, get_tz):
     rule = mdates.rrulewrapper(freq=dateutil.rrule.DAILY, dtstart=dtstart)
 
     act = rule.between(dtstart, dtend)
-    exp = [datetime.datetime(2017, 4, 1, 13, tzinfo=datetime.timezone.utc),
-           datetime.datetime(2017, 4, 2, 14, tzinfo=datetime.timezone.utc)]
+    exp = [datetime.datetime(2017, 4, 1, 13, tzinfo=dateutil.tz.tzutc()),
+           datetime.datetime(2017, 4, 2, 14, tzinfo=dateutil.tz.tzutc())]
 
     assert act == exp
 
@@ -1083,9 +1022,9 @@ def test_rrulewrapper():
     def attach_tz(dt, zi):
         return dt.replace(tzinfo=zi)
 
-    _test_rrulewrapper(attach_tz, zoneinfo.ZoneInfo)
+    _test_rrulewrapper(attach_tz, dateutil.tz.gettz)
 
-    SYD = zoneinfo.ZoneInfo('Australia/Sydney')
+    SYD = dateutil.tz.gettz('Australia/Sydney')
     dtstart = datetime.datetime(2017, 4, 1, 0)
     dtend = datetime.datetime(2017, 4, 4, 0)
     rule = mdates.rrulewrapper(freq=dateutil.rrule.DAILY, dtstart=dtstart,
@@ -1301,6 +1240,21 @@ def test_change_interval_multiples():
     assert ax.get_xticklabels()[1].get_text() == 'Feb 01 2020'
 
 
+def test_julian2num():
+    with pytest.warns(_api.MatplotlibDeprecationWarning):
+        mdates._reset_epoch_test_example()
+        mdates.set_epoch('0000-12-31')
+        # 2440587.5 is julian date for 1970-01-01T00:00:00
+        # https://en.wikipedia.org/wiki/Julian_day
+        assert mdates.julian2num(2440588.5) == 719164.0
+        assert mdates.num2julian(719165.0) == 2440589.5
+        # set back to the default
+        mdates._reset_epoch_test_example()
+        mdates.set_epoch('1970-01-01T00:00:00')
+        assert mdates.julian2num(2440588.5) == 1.0
+        assert mdates.num2julian(2.0) == 2440589.5
+
+
 def test_DateLocator():
     locator = mdates.DateLocator()
     # Test nonsingular
@@ -1317,10 +1271,10 @@ def test_DateLocator():
     # Check default is UTC
     assert locator.tz == mdates.UTC
     tz_str = 'Iceland'
-    iceland_tz = zoneinfo.ZoneInfo(tz_str)
+    iceland_tz = dateutil.tz.gettz(tz_str)
     # Check not Iceland
     assert locator.tz != iceland_tz
-    # Set it to Iceland
+    # Set it to to Iceland
     locator.set_tzinfo('Iceland')
     # Check now it is Iceland
     assert locator.tz == iceland_tz
@@ -1340,8 +1294,7 @@ def test_DateLocator():
     assert locator.tz == iceland_tz
 
     # Test invalid tz values
-    with pytest.raises(zoneinfo.ZoneInfoNotFoundError,
-                       match="No time zone found with key Aiceland"):
+    with pytest.raises(ValueError, match="Aiceland is not a valid timezone"):
         mdates.DateLocator(tz="Aiceland")
     with pytest.raises(TypeError,
                        match="tz must be string or tzinfo subclass."):
@@ -1375,6 +1328,19 @@ def test_concise_formatter_call():
     formatter = mdates.ConciseDateFormatter(locator)
     assert formatter(19002.0) == '2022'
     assert formatter.format_data_short(19002.0) == '2022-01-10 00:00:00'
+
+
+@pytest.mark.parametrize('span, expected_locator',
+                         ((0.02, mdates.MinuteLocator),
+                          (1, mdates.HourLocator),
+                          (19, mdates.DayLocator),
+                          (40, mdates.WeekdayLocator),
+                          (200, mdates.MonthLocator),
+                          (2000, mdates.YearLocator)))
+def test_date_ticker_factory(span, expected_locator):
+    with pytest.warns(_api.MatplotlibDeprecationWarning):
+        locator, _ = mdates.date_ticker_factory(span)
+        assert isinstance(locator, expected_locator)
 
 
 def test_datetime_masked():

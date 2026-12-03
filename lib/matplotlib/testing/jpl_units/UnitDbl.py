@@ -49,7 +49,7 @@ class UnitDbl:
         - value     The numeric value of the UnitDbl.
         - units     The string name of the units the value is in.
         """
-        data = _api.getitem_checked(self.allowed, units=units)
+        data = _api.check_getitem(self.allowed, units=units)
         self._value = float(value * data[0])
         self._units = data[1]
 
@@ -69,7 +69,7 @@ class UnitDbl:
         """
         if self._units == units:
             return self._value
-        data = _api.getitem_checked(self.allowed, units=units)
+        data = _api.check_getitem(self.allowed, units=units)
         if self._units != data[1]:
             raise ValueError(f"Error trying to convert to different units.\n"
                              f"    Invalid conversion requested.\n"
@@ -91,6 +91,8 @@ class UnitDbl:
 
     def _cmp(self, op, rhs):
         """Check that *self* and *rhs* share units; compare them using *op*."""
+        if rhs is None:
+            return NotImplemented
         self.checkSameUnits(rhs, "compare")
         return op(self._value, rhs._value)
 
@@ -118,11 +120,11 @@ class UnitDbl:
 
     def __str__(self):
         """Print the UnitDbl."""
-        return f"{self._value:g} *{self._units}"
+        return "%g *%s" % (self._value, self._units)
 
     def __repr__(self):
         """Print the UnitDbl."""
-        return f"UnitDbl({self._value:g}, '{self._units}')"
+        return "UnitDbl(%g, '%s')" % (self._value, self._units)
 
     def type(self):
         """Return the type of UnitDbl data."""

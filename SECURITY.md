@@ -8,14 +8,11 @@ versions.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 3.11.x  | :white_check_mark: |
-| 3.10.x  | :white_check_mark: |
-| 3.9.x   | :x:                |
-| 3.8.x   | :x:                |
-| 3.7.x   | :x:                |
-| 3.6.x   | :x:                |
-| 3.5.x   | :x:                |
-| < 3.5   | :x:                |
+| 3.6.x   | :white_check_mark: |
+| 3.5.x   | :white_check_mark: |
+| 3.4.x   | :x:                |
+| 3.3.x   | :x:                |
+| < 3.3   | :x:                |
 
 
 ## Reporting a Vulnerability

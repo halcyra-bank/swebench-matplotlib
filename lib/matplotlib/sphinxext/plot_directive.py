@@ -32,7 +32,7 @@ The plot content may be defined in one of three ways:
 
         import matplotlib.pyplot as plt
         plt.plot([1, 2, 3], [4, 5, 6])
-        plt.title("A plotting example")
+        plt.title("A plotting exammple")
 
 3. Using **doctest** syntax::
 
@@ -47,47 +47,41 @@ Options
 
 The ``.. plot::`` directive supports the following options:
 
-``:filename-prefix:`` : str
-    The base name (without the extension) of the outputted image and script
-    files. The default is to use the same name as the input script, or the
-    name of the RST document if no script is provided. The filename-prefix for
-    each plot directive must be unique.
+    ``:format:`` : {'python', 'doctest'}
+        The format of the input.  If unset, the format is auto-detected.
 
-``:format:`` : {'python', 'doctest'}
-    The format of the input.  If unset, the format is auto-detected.
+    ``:include-source:`` : bool
+        Whether to display the source code. The default can be changed using
+        the ``plot_include_source`` variable in :file:`conf.py` (which itself
+        defaults to False).
 
-``:include-source:`` : bool
-    Whether to display the source code. The default can be changed using
-    the ``plot_include_source`` variable in :file:`conf.py` (which itself
-    defaults to False).
+    ``:show-source-link:`` : bool
+        Whether to show a link to the source in HTML. The default can be
+        changed using the ``plot_html_show_source_link`` variable in
+        :file:`conf.py` (which itself defaults to True).
 
-``:show-source-link:`` : bool
-    Whether to show a link to the source in HTML. The default can be
-    changed using the ``plot_html_show_source_link`` variable in
-    :file:`conf.py` (which itself defaults to True).
+    ``:encoding:`` : str
+        If this source file is in a non-UTF8 or non-ASCII encoding, the
+        encoding must be specified using the ``:encoding:`` option.  The
+        encoding will not be inferred using the ``-*- coding -*-`` metacomment.
 
-``:context:`` : bool or str
-    If provided, the code will be run in the context of all previous plot
-    directives for which the ``:context:`` option was specified.  This only
-    applies to inline code plot directives, not those run from files. If
-    the ``:context: reset`` option is specified, the context is reset
-    for this and future plots, and previous figures are closed prior to
-    running the code. ``:context: close-figs`` keeps the context but closes
-    previous figures before running the code.
+    ``:context:`` : bool or str
+        If provided, the code will be run in the context of all previous plot
+        directives for which the ``:context:`` option was specified.  This only
+        applies to inline code plot directives, not those run from files. If
+        the ``:context: reset`` option is specified, the context is reset
+        for this and future plots, and previous figures are closed prior to
+        running the code. ``:context: close-figs`` keeps the context but closes
+        previous figures before running the code.
 
-``:nofigs:`` : bool
-    If specified, the code block will be run, but no figures will be
-    inserted.  This is usually useful with the ``:context:`` option.
+    ``:nofigs:`` : bool
+        If specified, the code block will be run, but no figures will be
+        inserted.  This is usually useful with the ``:context:`` option.
 
-``:caption:`` : str
-    If specified, the option's argument will be used as a caption for the
-    figure. This overwrites the caption given in the content, when the plot
-    is generated from a file.
-
-``:code-caption:`` : str
-    If specified, the option's argument will be used as a caption for the
-    code block (when ``:include-source:`` is used). This is added as the
-    ``:caption:`` option to the ``.. code-block::`` directive.
+    ``:caption:`` : str
+        If specified, the option's argument will be used as a caption for the
+        figure. This overwrites the caption given in the content, when the plot
+        is generated from a file.
 
 Additionally, this directive supports all the options of the `image directive
 <https://docutils.sourceforge.io/docs/ref/rst/directives.html#image>`_,
@@ -99,91 +93,59 @@ Configuration options
 
 The plot directive has the following configuration options:
 
-plot_include_source
-    Default value for the include-source option (default: False).
+    plot_include_source
+        Default value for the include-source option (default: False).
 
-plot_html_show_source_link
-    Whether to show a link to the source in HTML (default: True).
+    plot_html_show_source_link
+        Whether to show a link to the source in HTML (default: True).
 
-plot_pre_code
-    Code that should be executed before each plot. If None (the default),
-    it will default to a string containing::
+    plot_pre_code
+        Code that should be executed before each plot. If None (the default),
+        it will default to a string containing::
 
-        import numpy as np
-        from matplotlib import pyplot as plt
+            import numpy as np
+            from matplotlib import pyplot as plt
 
-plot_basedir
-    Base directory, to which ``plot::`` file names are relative to.
-    If None or empty (the default), file names are relative to the
-    directory where the file containing the directive is.
+    plot_basedir
+        Base directory, to which ``plot::`` file names are relative to.
+        If None or empty (the default), file names are relative to the
+        directory where the file containing the directive is.
 
-plot_formats
-    File formats to generate (default: ['png', 'hires.png', 'pdf']).
-    List of tuples or strings::
+    plot_formats
+        File formats to generate (default: ['png', 'hires.png', 'pdf']).
+        List of tuples or strings::
 
-        [(suffix, dpi), suffix, ...]
+            [(suffix, dpi), suffix, ...]
 
-    that determine the file format and the DPI. For entries whose
-    DPI was omitted, sensible defaults are chosen. When passing from
-    the command line through sphinx_build the list should be passed as
-    suffix:dpi,suffix:dpi, ...
+        that determine the file format and the DPI. For entries whose
+        DPI was omitted, sensible defaults are chosen. When passing from
+        the command line through sphinx_build the list should be passed as
+        suffix:dpi,suffix:dpi, ...
 
-plot_html_show_formats
-    Whether to show links to the files in HTML (default: True).
+    plot_html_show_formats
+        Whether to show links to the files in HTML (default: True).
 
-plot_rcparams
-    A dictionary containing any non-standard rcParams that should
-    be applied before each plot (default: {}).
+    plot_rcparams
+        A dictionary containing any non-standard rcParams that should
+        be applied before each plot (default: {}).
 
-plot_apply_rcparams
-    By default, rcParams are applied when ``:context:`` option is not used
-    in a plot directive.  If set, this configuration option overrides this
-    behavior and applies rcParams before each plot.
+    plot_apply_rcparams
+        By default, rcParams are applied when ``:context:`` option is not used
+        in a plot directive.  If set, this configuration option overrides this
+        behavior and applies rcParams before each plot.
 
-plot_working_directory
-    By default, the working directory will be changed to the directory of
-    the example, so the code can get at its data files, if any.  Also its
-    path will be added to `sys.path` so it can import any helper modules
-    sitting beside it.  This configuration option can be used to specify
-    a central directory (also added to `sys.path`) where data files and
-    helper modules for all code are located.
+    plot_working_directory
+        By default, the working directory will be changed to the directory of
+        the example, so the code can get at its data files, if any.  Also its
+        path will be added to `sys.path` so it can import any helper modules
+        sitting beside it.  This configuration option can be used to specify
+        a central directory (also added to `sys.path`) where data files and
+        helper modules for all code are located.
 
-plot_template
-    Provide a customized template for preparing restructured text.
-
-plot_srcset
-    Allow the srcset image option for responsive image resolutions. List of
-    strings with the multiplicative factors followed by an "x".
-    e.g. ["2.0x", "1.5x"].  "2.0x" will create a png with the default "png"
-    resolution from plot_formats, multiplied by 2. If plot_srcset is
-    specified, the plot directive uses the
-    :doc:`/api/sphinxext_figmpl_directive_api` (instead of the usual figure
-    directive) in the intermediary rst file that is generated.
-    The plot_srcset option is incompatible with *singlehtml* builds, and an
-    error will be raised.
-
-plot_skip_execution
-    If True, will not run any plot directives. Code, captions, etc. will all
-    still be rendered, but no plots will be created.
-
-    .. versionadded:: 3.12
-
-Notes on how it works
----------------------
-
-The plot directive runs the code it is given, either in the source file or the
-code under the directive. The figure created (if any) is saved in the sphinx
-build directory under a subdirectory named ``plot_directive``.  It then creates
-an intermediate rst file that calls a ``.. figure:`` directive (or
-``.. figmpl::`` directive if ``plot_srcset`` is being used) and has links to
-the ``*.png`` files in the ``plot_directive`` directory.  These translations can
-be customized by changing the *plot_template*.  See the source of
-:doc:`/api/sphinxext_plot_directive_api` for the templates defined in *TEMPLATE*
-and *TEMPLATE_SRCSET*.
-
+    plot_template
+        Provide a customized template for preparing restructured text.
 """
 
-from collections import defaultdict
 import contextlib
 import doctest
 from io import StringIO
@@ -201,20 +163,14 @@ from docutils.parsers.rst import directives, Directive
 from docutils.parsers.rst.directives.images import Image
 import jinja2  # Sphinx dependency.
 
-from sphinx.environment.collectors import EnvironmentCollector
-from sphinx.errors import ExtensionError
-from sphinx.util import logging
-
 import matplotlib
 from matplotlib.backend_bases import FigureManagerBase
 import matplotlib.pyplot as plt
-from matplotlib import _pylab_helpers, cbook
+from matplotlib import _api, _pylab_helpers, cbook
 
 matplotlib.use("agg")
 
 __version__ = 2
-
-_log = logging.getLogger(__name__)
 
 
 # -----------------------------------------------------------------------------
@@ -242,6 +198,11 @@ def _option_context(arg):
 
 def _option_format(arg):
     return directives.choice(arg, ('python', 'doctest'))
+
+
+def _deprecated_option_encoding(arg):
+    _api.warn_deprecated("3.5", name="encoding", obj_type="option")
+    return directives.encoding(arg)
 
 
 def mark_plot_labels(app, document):
@@ -288,14 +249,13 @@ class PlotDirective(Directive):
         'scale': directives.nonnegative_int,
         'align': Image.align,
         'class': directives.class_option,
-        'filename-prefix': directives.unchanged,
         'include-source': _option_boolean,
         'show-source-link': _option_boolean,
         'format': _option_format,
         'context': _option_context,
         'nofigs': directives.flag,
+        'encoding': _deprecated_option_encoding,
         'caption': directives.unchanged,
-        'code-caption': directives.unchanged,
         }
 
     def run(self):
@@ -331,40 +291,12 @@ def setup(app):
     app.add_config_value('plot_apply_rcparams', False, True)
     app.add_config_value('plot_working_directory', None, True)
     app.add_config_value('plot_template', None, True)
-    app.add_config_value('plot_srcset', [], True)
-    app.add_config_value('plot_skip_execution', False, True)
     app.connect('doctree-read', mark_plot_labels)
     app.add_css_file('plot_directive.css')
     app.connect('build-finished', _copy_css_file)
     metadata = {'parallel_read_safe': True, 'parallel_write_safe': True,
                 'version': matplotlib.__version__}
-    app.connect('builder-inited', init_filename_registry)
-    app.add_env_collector(_FilenameCollector)
     return metadata
-
-
-# -----------------------------------------------------------------------------
-# Handle Duplicate Filenames
-# -----------------------------------------------------------------------------
-
-def init_filename_registry(app):
-    env = app.builder.env
-    if not hasattr(env, 'mpl_plot_image_basenames'):
-        env.mpl_plot_image_basenames = defaultdict(set)
-
-
-class _FilenameCollector(EnvironmentCollector):
-    def process_doc(self, app, doctree):
-        pass
-
-    def clear_doc(self, app, env, docname):
-        if docname in env.mpl_plot_image_basenames:
-            del env.mpl_plot_image_basenames[docname]
-
-    def merge_other(self, app, env, docnames, other):
-        for docname in other.mpl_plot_image_basenames:
-            env.mpl_plot_image_basenames[docname].update(
-                other.mpl_plot_image_basenames[docname])
 
 
 # -----------------------------------------------------------------------------
@@ -384,25 +316,47 @@ def contains_doctest(text):
     return bool(m)
 
 
-def _split_code_at_show(text, function_name):
-    """Split code at plt.show()."""
+@_api.deprecated("3.5", alternative="doctest.script_from_examples")
+def unescape_doctest(text):
+    """
+    Extract code from a piece of text, which contains either Python code
+    or doctests.
+    """
+    if not contains_doctest(text):
+        return text
+    code = ""
+    for line in text.split("\n"):
+        m = re.match(r'^\s*(>>>|\.\.\.) (.*)$', line)
+        if m:
+            code += m.group(2) + "\n"
+        elif line.strip():
+            code += "# " + line.strip() + "\n"
+        else:
+            code += "\n"
+    return code
 
+
+@_api.deprecated("3.5")
+def split_code_at_show(text):
+    """Split code at plt.show()."""
+    return _split_code_at_show(text)[1]
+
+
+def _split_code_at_show(text):
+    """Split code at plt.show()."""
+    parts = []
     is_doctest = contains_doctest(text)
-    if function_name is None:
-        parts = []
-        part = []
-        for line in text.split("\n"):
-            if ((not is_doctest and line.startswith('plt.show(')) or
-                   (is_doctest and line.strip() == '>>> plt.show()')):
-                part.append(line)
-                parts.append("\n".join(part))
-                part = []
-            else:
-                part.append(line)
-        if "\n".join(part).strip():
+    part = []
+    for line in text.split("\n"):
+        if (not is_doctest and line.strip() == 'plt.show()') or \
+               (is_doctest and line.strip() == '>>> plt.show()'):
+            part.append(line)
             parts.append("\n".join(part))
-    else:
-        parts = [text]
+            part = []
+        else:
+            part.append(line)
+    if "\n".join(part).strip():
+        parts.append("\n".join(part))
     return is_doctest, parts
 
 
@@ -410,7 +364,7 @@ def _split_code_at_show(text, function_name):
 # Template
 # -----------------------------------------------------------------------------
 
-_SOURCECODE = """
+TEMPLATE = """
 {{ source_code }}
 
 .. only:: html
@@ -430,50 +384,6 @@ _SOURCECODE = """
    {%- endif -%}
    )
    {% endif %}
-"""
-
-TEMPLATE_SRCSET = _SOURCECODE + """
-   {% for img in images %}
-   .. figure-mpl:: {{ build_dir }}/{{ img.basename }}.{{ default_fmt }}
-      {% for option in options -%}
-      {{ option }}
-      {% endfor %}
-      {%- if caption -%}
-      {{ caption }}  {# appropriate leading whitespace added beforehand #}
-      {% endif -%}
-      {%- if srcset -%}
-        :srcset: {{ build_dir }}/{{ img.basename }}.{{ default_fmt }}
-        {%- for sr in srcset -%}
-            , {{ build_dir }}/{{ img.basename }}.{{ sr }}.{{ default_fmt }} {{sr}}
-        {%- endfor -%}
-      {% endif %}
-
-   {% if html_show_formats and multi_image %}
-   (
-    {%- for fmt in img.formats -%}
-    {%- if not loop.first -%}, {% endif -%}
-    :download:`{{ fmt }} <{{ build_dir }}/{{ img.basename }}.{{ fmt }}>`
-    {%- endfor -%}
-   )
-   {% endif %}
-
-
-   {% endfor %}
-
-.. only:: not html
-
-   {% for img in images %}
-   .. figure-mpl:: {{ build_dir }}/{{ img.basename }}.*
-      {% for option in options -%}
-      {{ option }}
-      {% endfor -%}
-
-      {{ caption }}  {# appropriate leading whitespace added beforehand #}
-   {% endfor %}
-
-"""
-
-TEMPLATE = _SOURCECODE + """
 
    {% for img in images %}
    .. figure:: {{ build_dir }}/{{ img.basename }}.{{ default_fmt }}
@@ -527,7 +437,7 @@ class ImageFile:
         self.formats = []
 
     def filename(self, format):
-        return os.path.join(self.dirname, f"{self.basename}.{format}")
+        return os.path.join(self.dirname, "%s.%s" % (self.basename, format))
 
     def filenames(self):
         return [self.filename(fmt) for fmt in self.formats]
@@ -557,6 +467,15 @@ def out_of_date(original, derived, includes=None):
 
 class PlotError(RuntimeError):
     pass
+
+
+@_api.deprecated("3.5")
+def run_code(code, code_path, ns=None, function_name=None):
+    """
+    Import a Python module from a path, and run the function given by
+    name, if function_name is not None.
+    """
+    _run_code(unescape_doctest(code), code_path, ns, function_name)
 
 
 def _run_code(code, code_path, ns=None, function_name=None):
@@ -637,40 +556,6 @@ def get_plot_formats(config):
     return formats
 
 
-def _parse_srcset(entries):
-    """
-    Parse srcset for multiples...
-    """
-    srcset = {}
-    for entry in entries:
-        entry = entry.strip()
-        if len(entry) >= 2:
-            mult = entry[:-1]
-            srcset[float(mult)] = entry
-        else:
-            raise ExtensionError(f'srcset argument {entry!r} is invalid.')
-    return srcset
-
-
-def check_output_base_name(env, output_base):
-    docname = env.docname
-
-    if '.' in output_base or '/' in output_base or '\\' in output_base:
-        raise PlotError(
-            f"The filename-prefix '{output_base}' is invalid. "
-            f"It must not contain dots or slashes.")
-
-    for d in env.mpl_plot_image_basenames:
-        if output_base in env.mpl_plot_image_basenames[d]:
-            if d == docname:
-                raise PlotError(
-                    f"The filename-prefix {output_base!r} is used multiple times.")
-            raise PlotError(f"The filename-prefix {output_base!r} is used multiple"
-                            f"times (it is also used in {env.doc2path(d)}).")
-
-    env.mpl_plot_image_basenames[docname].add(output_base)
-
-
 def render_figures(code, code_path, output_dir, output_base, context,
                    function_name, config, context_reset=False,
                    close_figs=False,
@@ -681,15 +566,14 @@ def render_figures(code, code_path, output_dir, output_base, context,
     Save the images under *output_dir* with file names derived from
     *output_base*
     """
-
-    if function_name is not None:
-        output_base = f'{output_base}_{function_name}'
     formats = get_plot_formats(config)
 
     # Try to determine if all images already exist
 
-    is_doctest, code_pieces = _split_code_at_show(code, function_name)
+    is_doctest, code_pieces = _split_code_at_show(code)
+
     # Look for single-figure output files first
+    all_exists = True
     img = ImageFile(output_base, output_dir)
     for format, dpi in formats:
         if context or out_of_date(code_path, img.filename(format),
@@ -697,14 +581,13 @@ def render_figures(code, code_path, output_dir, output_base, context,
             all_exists = False
             break
         img.formats.append(format)
-    else:
-        all_exists = True
 
     if all_exists:
         return [(code, [img])]
 
     # Then look for multi-figure output files
     results = []
+    all_exists = True
     for i, code_piece in enumerate(code_pieces):
         images = []
         for j in itertools.count():
@@ -728,8 +611,6 @@ def render_figures(code, code_path, output_dir, output_base, context,
         if not all_exists:
             break
         results.append((code_piece, images))
-    else:
-        all_exists = True
 
     if all_exists:
         return results
@@ -767,18 +648,9 @@ def render_figures(code, code_path, output_dir, output_base, context,
                 img = ImageFile("%s_%02d_%02d" % (output_base, i, j),
                                 output_dir)
             images.append(img)
-
             for fmt, dpi in formats:
                 try:
                     figman.canvas.figure.savefig(img.filename(fmt), dpi=dpi)
-                    if fmt == formats[0][0] and config.plot_srcset:
-                        # save a 2x, 3x etc version of the default...
-                        srcset = _parse_srcset(config.plot_srcset)
-                        for mult, suffix in srcset.items():
-                            fm = f'{suffix}.{fmt}'
-                            img.formats.append(fm)
-                            figman.canvas.figure.savefig(img.filename(fm),
-                                                         dpi=int(dpi * mult))
                 except Exception as err:
                     raise PlotError(traceback.format_exc()) from err
                 img.formats.append(fmt)
@@ -793,21 +665,14 @@ def render_figures(code, code_path, output_dir, output_base, context,
 
 def run(arguments, content, options, state_machine, state, lineno):
     document = state_machine.document
-    env = document.settings.env
-    config = env.config
+    config = document.settings.env.config
     nofigs = 'nofigs' in options
-
-    if config.plot_srcset and setup.app.builder.name == 'singlehtml':
-        raise ExtensionError(
-            'plot_srcset option not compatible with single HTML writer')
 
     formats = get_plot_formats(config)
     default_fmt = formats[0][0]
 
     options.setdefault('include-source', config.plot_include_source)
     options.setdefault('show-source-link', config.plot_html_show_source_link)
-    options.setdefault('filename-prefix', None)
-
     if 'class' in options:
         # classes are parsed into a list of string, and output by simply
         # printing the list, abusing the fact that RST guarantees to strip
@@ -828,6 +693,7 @@ def run(arguments, content, options, state_machine, state, lineno):
         else:
             source_file_name = os.path.join(setup.confdir, config.plot_basedir,
                                             directives.uri(arguments[0]))
+
         # If there is content, it will be passed as a caption.
         caption = '\n'.join(content)
 
@@ -848,22 +714,14 @@ def run(arguments, content, options, state_machine, state, lineno):
             function_name = None
 
         code = Path(source_file_name).read_text(encoding='utf-8')
-        if options['filename-prefix']:
-            output_base = options['filename-prefix']
-            check_output_base_name(env, output_base)
-        else:
-            output_base = os.path.basename(source_file_name)
+        output_base = os.path.basename(source_file_name)
     else:
         source_file_name = rst_file
         code = textwrap.dedent("\n".join(map(str, content)))
-        if options['filename-prefix']:
-            output_base = options['filename-prefix']
-            check_output_base_name(env, output_base)
-        else:
-            base, ext = os.path.splitext(os.path.basename(source_file_name))
-            counter = document.attributes.get('_plot_counter', 0) + 1
-            document.attributes['_plot_counter'] = counter
-            output_base = '%s-%d.py' % (base, counter)
+        counter = document.attributes.get('_plot_counter', 0) + 1
+        document.attributes['_plot_counter'] = counter
+        base, ext = os.path.splitext(os.path.basename(source_file_name))
+        output_base = '%s-%d.py' % (base, counter)
         function_name = None
         caption = options.get('caption', '')
 
@@ -927,7 +785,7 @@ def run(arguments, content, options, state_machine, state, lineno):
 
     # save script (if necessary)
     if options['show-source-link']:
-        Path(build_dir, output_base + (source_ext or '.py')).write_text(
+        Path(build_dir, output_base + source_ext).write_text(
             doctest.script_from_examples(code)
             if source_file_name == rst_file and is_doctest
             else code,
@@ -935,35 +793,30 @@ def run(arguments, content, options, state_machine, state, lineno):
 
     # make figures
     try:
-        if config.plot_skip_execution:
-            results = [(code, [])]
-        else:
-            results = render_figures(code=code,
-                                     code_path=source_file_name,
-                                     output_dir=build_dir,
-                                     output_base=output_base,
-                                     context=keep_context,
-                                     function_name=function_name,
-                                     config=config,
-                                     context_reset=context_opt == 'reset',
-                                     close_figs=context_opt == 'close-figs',
-                                     code_includes=source_file_includes)
+        results = render_figures(code,
+                                 source_file_name,
+                                 build_dir,
+                                 output_base,
+                                 keep_context,
+                                 function_name,
+                                 config,
+                                 context_reset=context_opt == 'reset',
+                                 close_figs=context_opt == 'close-figs',
+                                 code_includes=source_file_includes)
         errors = []
     except PlotError as err:
-        message = "Exception occurred in plotting {}\n from {}:\n{}".format(
-            output_base, source_file_name, err)
-        _log.warning(message, location=(source_file_name, lineno))
         reporter = state.memo.reporter
-        sm = reporter.system_message(2, message, line=lineno)
+        sm = reporter.system_message(
+            2, "Exception occurred in plotting {}\n from {}:\n{}".format(
+                output_base, source_file_name, err),
+            line=lineno)
         results = [(code, [])]
         errors = [sm]
 
     # Properly indent the caption
-    if caption and config.plot_srcset:
-        caption = ':caption: ' + caption.replace('\n', ' ')
-    elif caption:
-        caption = '\n' + '\n'.join('      ' + line.strip()
-                                   for line in caption.split('\n'))
+    caption = '\n' + '\n'.join('      ' + line.strip()
+                               for line in caption.split('\n'))
+
     # generate output restructuredtext
     total_lines = []
     for j, (code_piece, images) in enumerate(results):
@@ -971,11 +824,8 @@ def run(arguments, content, options, state_machine, state, lineno):
             if is_doctest:
                 lines = ['', *code_piece.splitlines()]
             else:
-                lines = ['.. code-block:: python']
-                if 'code-caption' in options:
-                    code_caption = options['code-caption'].replace('\n', ' ')
-                    lines.append(f'   :caption: {code_caption}')
-                lines.extend(['', *textwrap.indent(code_piece, '    ').splitlines()])
+                lines = ['.. code-block:: python', '',
+                         *textwrap.indent(code_piece, '    ').splitlines()]
             source_code = "\n".join(lines)
         else:
             source_code = ""
@@ -983,37 +833,28 @@ def run(arguments, content, options, state_machine, state, lineno):
         if nofigs:
             images = []
 
-        if 'alt' in options:
-            options['alt'] = options['alt'].replace('\n', ' ')
-
         opts = [
-            f':{key}: {val}' for key, val in options.items()
+            ':%s: %s' % (key, val) for key, val in options.items()
             if key in ('alt', 'height', 'width', 'scale', 'align', 'class')]
 
         # Not-None src_name signals the need for a source download in the
         # generated html
         if j == 0 and options['show-source-link']:
-            src_name = output_base + (source_ext or '.py')
+            src_name = output_base + source_ext
         else:
             src_name = None
-        if config.plot_srcset:
-            srcset = [*_parse_srcset(config.plot_srcset).values()]
-            template = TEMPLATE_SRCSET
-        else:
-            srcset = None
-            template = TEMPLATE
 
-        result = jinja2.Template(config.plot_template or template).render(
+        result = jinja2.Template(config.plot_template or TEMPLATE).render(
             default_fmt=default_fmt,
             build_dir=build_dir_link,
             src_name=src_name,
             multi_image=len(images) > 1,
             options=opts,
-            srcset=srcset,
             images=images,
             source_code=source_code,
             html_show_formats=config.plot_html_show_formats and len(images),
             caption=caption)
+
         total_lines.extend(result.split("\n"))
         total_lines.extend("\n")
 

@@ -5,20 +5,20 @@ Default legend handlers.
 
     This is a low-level legend API, which most end users do not need.
 
-    We recommend that you are familiar with the :ref:`legend guide
-    <legend_guide>` before reading this documentation.
+    We recommend that you are familiar with the :doc:`legend guide
+    </tutorials/intermediate/legend_guide>` before reading this documentation.
 
 Legend handlers are expected to be a callable object with a following
-signature::
+signature. ::
 
     legend_handler(legend, orig_handle, fontsize, handlebox)
 
 Where *legend* is the legend itself, *orig_handle* is the original
-plot, *fontsize* is the fontsize in pixels, and *handlebox* is an
-`.OffsetBox` instance. Within the call, you should create relevant
+plot, *fontsize* is the fontsize in pixels, and *handlebox* is a
+OffsetBox instance. Within the call, you should create relevant
 artists (using relevant properties from the *legend* and/or
-*orig_handle*) and add them into the *handlebox*. The artists need to
-be scaled according to the *fontsize* (note that the size is in pixels,
+*orig_handle*) and add them into the handlebox. The artists need to
+be scaled according to the fontsize (note that the size is in pixel,
 i.e., this is dpi-scaled value).
 
 This module includes definition of several legend handler classes
@@ -27,11 +27,12 @@ derived from the base class (HandlerBase) with the following method::
     def legend_artist(self, legend, orig_handle, fontsize, handlebox)
 """
 
+from collections.abc import Sequence
 from itertools import cycle
 
 import numpy as np
 
-from matplotlib import cbook
+from matplotlib import _api, cbook
 from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 import matplotlib.collections as mcoll
@@ -48,7 +49,7 @@ class HandlerBase:
     A base class for default legend handlers.
 
     The derived classes are meant to override *create_artists* method, which
-    has the following signature::
+    has a following signature.::
 
       def create_artists(self, legend, orig_handle,
                          xdescent, ydescent, width, height, fontsize,
@@ -60,17 +61,6 @@ class HandlerBase:
 
     """
     def __init__(self, xpad=0., ypad=0., update_func=None):
-        """
-        Parameters
-        ----------
-        xpad : float, optional
-            Padding in x-direction.
-        ypad : float, optional
-            Padding in y-direction.
-        update_func : callable, optional
-            Function for updating the legend handler properties from another
-            legend handler, used by `~HandlerBase.update_prop`.
-        """
         self._xpad, self._ypad = xpad, ypad
         self._update_prop_func = update_func
 
@@ -115,7 +105,7 @@ class HandlerBase:
         fontsize : int
             The fontsize in pixels. The artists being created should
             be scaled according to the given fontsize.
-        handlebox : `~matplotlib.offsetbox.OffsetBox`
+        handlebox : `matplotlib.offsetbox.OffsetBox`
             The box which has been created to hold this legend entry's
             artists. Artists created in the `legend_artist` method must
             be added to this handlebox inside this method.
@@ -130,6 +120,9 @@ class HandlerBase:
                                       xdescent, ydescent, width, height,
                                       fontsize, handlebox.get_transform())
 
+        if isinstance(artists, _Line2DHandleList):
+            artists = [artists[0]]
+
         # create_artists will return a list of artists.
         for a in artists:
             handlebox.add_artist(a)
@@ -140,26 +133,6 @@ class HandlerBase:
     def create_artists(self, legend, orig_handle,
                        xdescent, ydescent, width, height, fontsize,
                        trans):
-        """
-        Return the legend artists generated.
-
-        Parameters
-        ----------
-        legend : `~matplotlib.legend.Legend`
-            The legend for which these legend artists are being created.
-        orig_handle : `~matplotlib.artist.Artist` or similar
-            The object for which these legend artists are being created.
-        xdescent, ydescent, width, height : int
-            The rectangle (*xdescent*, *ydescent*, *width*, *height*) that the
-            legend artists being created should fit within.
-        fontsize : int
-            The fontsize in pixels. The legend artists being created should
-            be scaled according to the given fontsize.
-        trans : `~matplotlib.transforms.Transform`
-            The transform that is applied to the legend artists being created.
-            Typically from unit coordinates in the handler box to screen
-            coordinates.
-        """
         raise NotImplementedError('Derived must override')
 
 
@@ -244,7 +217,7 @@ class HandlerLine2DCompound(HandlerNpoints):
     def create_artists(self, legend, orig_handle,
                        xdescent, ydescent, width, height, fontsize,
                        trans):
-        # docstring inherited
+
         xdata, xdata_marker = self.get_xdata(legend, xdescent, ydescent,
                                              width, height, fontsize)
 
@@ -272,6 +245,24 @@ class HandlerLine2DCompound(HandlerNpoints):
         return [legline, legline_marker]
 
 
+class _Line2DHandleList(Sequence):
+    def __init__(self, legline):
+        self._legline = legline
+
+    def __len__(self):
+        return 2
+
+    def __getitem__(self, index):
+        if index != 0:
+            # Make HandlerLine2D return [self._legline] directly after
+            # deprecation elapses.
+            _api.warn_deprecated(
+                "3.5", message="Access to the second element returned by "
+                "HandlerLine2D is deprecated since %(since)s; it will be "
+                "removed %(removal)s.")
+        return [self._legline, self._legline][index]
+
+
 class HandlerLine2D(HandlerNpoints):
     """
     Handler for `.Line2D` instances.
@@ -285,7 +276,7 @@ class HandlerLine2D(HandlerNpoints):
     def create_artists(self, legend, orig_handle,
                        xdescent, ydescent, width, height, fontsize,
                        trans):
-        # docstring inherited
+
         xdata, xdata_marker = self.get_xdata(legend, xdescent, ydescent,
                                              width, height, fontsize)
 
@@ -308,7 +299,7 @@ class HandlerLine2D(HandlerNpoints):
 
         legline.set_transform(trans)
 
-        return [legline]
+        return _Line2DHandleList(legline)
 
 
 class HandlerPatch(HandlerBase):
@@ -350,7 +341,6 @@ class HandlerPatch(HandlerBase):
 
     def create_artists(self, legend, orig_handle,
                        xdescent, ydescent, width, height, fontsize, trans):
-        # docstring inherited
         p = self._create_patch(legend, orig_handle,
                                xdescent, ydescent, width, height, fontsize)
         self.update_prop(p, orig_handle, legend)
@@ -384,7 +374,6 @@ class HandlerStepPatch(HandlerBase):
 
     def create_artists(self, legend, orig_handle,
                        xdescent, ydescent, width, height, fontsize, trans):
-        # docstring inherited
         if orig_handle.get_fill() or (orig_handle.get_hatch() is not None):
             p = self._create_patch(orig_handle, xdescent, ydescent, width,
                                    height)
@@ -415,7 +404,7 @@ class HandlerLineCollection(HandlerLine2D):
 
     def create_artists(self, legend, orig_handle,
                        xdescent, ydescent, width, height, fontsize, trans):
-        # docstring inherited
+
         xdata, xdata_marker = self.get_xdata(legend, xdescent, ydescent,
                                              width, height, fontsize)
         ydata = np.full_like(xdata, (height - ydescent) / 2)
@@ -466,11 +455,12 @@ class HandlerRegularPolyCollection(HandlerNpointsYoffsets):
 
         self._update_prop(legend_handle, orig_handle)
 
-        legend_handle.set_figure(legend.get_figure(root=False))
+        legend_handle.set_figure(legend.figure)
         # legend._set_artist_props(legend_handle)
         legend_handle.set_clip_box(None)
         legend_handle.set_clip_path(None)
 
+    @_api.rename_parameter("3.6", "transOffset", "offset_transform")
     def create_collection(self, orig_handle, sizes, offsets, offset_transform):
         return type(orig_handle)(
             orig_handle.get_numsides(),
@@ -481,7 +471,6 @@ class HandlerRegularPolyCollection(HandlerNpointsYoffsets):
     def create_artists(self, legend, orig_handle,
                        xdescent, ydescent, width, height, fontsize,
                        trans):
-        # docstring inherited
         xdata, xdata_marker = self.get_xdata(legend, xdescent, ydescent,
                                              width, height, fontsize)
 
@@ -503,6 +492,7 @@ class HandlerRegularPolyCollection(HandlerNpointsYoffsets):
 class HandlerPathCollection(HandlerRegularPolyCollection):
     r"""Handler for `.PathCollection`\s, which are used by `~.Axes.scatter`."""
 
+    @_api.rename_parameter("3.6", "transOffset", "offset_transform")
     def create_collection(self, orig_handle, sizes, offsets, offset_transform):
         return type(orig_handle)(
             [orig_handle.get_paths()[0]], sizes=sizes,
@@ -513,6 +503,7 @@ class HandlerPathCollection(HandlerRegularPolyCollection):
 class HandlerCircleCollection(HandlerRegularPolyCollection):
     r"""Handler for `.CircleCollection`\s."""
 
+    @_api.rename_parameter("3.6", "transOffset", "offset_transform")
     def create_collection(self, orig_handle, sizes, offsets, offset_transform):
         return type(orig_handle)(
             sizes, offsets=offsets, offset_transform=offset_transform)
@@ -543,7 +534,7 @@ class HandlerErrorbar(HandlerLine2D):
     def create_artists(self, legend, orig_handle,
                        xdescent, ydescent, width, height, fontsize,
                        trans):
-        # docstring inherited
+
         plotlines, caplines, barlinecols = orig_handle
 
         xdata, xdata_marker = self.get_xdata(legend, xdescent, ydescent,
@@ -662,7 +653,6 @@ class HandlerStem(HandlerNpointsYoffsets):
     def create_artists(self, legend, orig_handle,
                        xdescent, ydescent, width, height, fontsize,
                        trans):
-        # docstring inherited
         markerline, stemlines, baseline = orig_handle
         # Check to see if the stemcontainer is storing lines as a list or a
         # LineCollection. Eventually using a list will be removed, and this
@@ -725,7 +715,7 @@ class HandlerTuple(HandlerBase):
         """
         Parameters
         ----------
-        ndivide : int or None, default: 1
+        ndivide : int, default: 1
             The number of sections to divide the legend area into.  If None,
             use the length of the input tuple.
         pad : float, default: :rc:`legend.borderpad`
@@ -740,7 +730,7 @@ class HandlerTuple(HandlerBase):
     def create_artists(self, legend, orig_handle,
                        xdescent, ydescent, width, height, fontsize,
                        trans):
-        # docstring inherited
+
         handler_map = legend.get_legend_handler_map()
 
         if self._ndivide is None:
@@ -764,6 +754,8 @@ class HandlerTuple(HandlerBase):
             _a_list = handler.create_artists(
                 legend, handle1,
                 next(xds_cycle), ydescent, width, height, fontsize, trans)
+            if isinstance(_a_list, _Line2DHandleList):
+                _a_list = [_a_list[0]]
             a_list.extend(_a_list)
 
         return a_list
@@ -790,20 +782,21 @@ class HandlerPolyCollection(HandlerBase):
         # Directly set Patch color attributes (must be RGBA tuples).
         legend_handle._facecolor = first_color(orig_handle.get_facecolor())
         legend_handle._edgecolor = first_color(orig_handle.get_edgecolor())
-        legend_handle._hatch_color = first_color(orig_handle.get_hatchcolor())
         legend_handle._original_facecolor = orig_handle._original_facecolor
         legend_handle._original_edgecolor = orig_handle._original_edgecolor
         legend_handle._fill = orig_handle.get_fill()
         legend_handle._hatch = orig_handle.get_hatch()
+        # Hatch color is anomalous in having no getters and setters.
+        legend_handle._hatch_color = orig_handle._hatch_color
         # Setters are fine for the remaining attributes.
         legend_handle.set_linewidth(get_first(orig_handle.get_linewidths()))
         legend_handle.set_linestyle(get_first(orig_handle.get_linestyles()))
         legend_handle.set_transform(get_first(orig_handle.get_transforms()))
+        legend_handle.set_figure(orig_handle.get_figure())
         # Alpha is already taken into account by the color attributes.
 
     def create_artists(self, legend, orig_handle,
                        xdescent, ydescent, width, height, fontsize, trans):
-        # docstring inherited
         p = Rectangle(xy=(-xdescent, -ydescent),
                       width=width, height=height)
         self.update_prop(p, orig_handle, legend)

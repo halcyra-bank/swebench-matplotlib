@@ -13,10 +13,16 @@ from matplotlib.backend_bases import (
     TimerBase)
 from matplotlib.backend_tools import Cursors
 
+import gi
 # The GTK3/GTK4 backends will have already called `gi.require_version` to set
 # the desired GTK.
-from gi.repository import Gdk, Gio, GLib, Gtk, GdkPixbuf
+from gi.repository import Gdk, Gio, GLib, Gtk
 
+
+try:
+    gi.require_foreign("cairo")
+except ImportError as e:
+    raise ImportError("Gtk-based backends require cairo") from e
 
 _log = logging.getLogger(__name__)
 _application = None  # Placeholder
@@ -61,7 +67,7 @@ def _create_application():
 
 
 def mpl_to_gtk_cursor_name(mpl_cursor):
-    return _api.getitem_checked({
+    return _api.check_getitem({
         Cursors.MOVE: "move",
         Cursors.HAND: "pointer",
         Cursors.POINTER: "default",
@@ -137,12 +143,10 @@ class _FigureManagerGTK(FigureManagerBase):
         super().__init__(canvas, num)
 
         if gtk_ver == 3:
+            self.window.set_wmclass("matplotlib", "Matplotlib")
             icon_ext = "png" if sys.platform == "win32" else "svg"
-            small_icon = GdkPixbuf.Pixbuf.new_from_file(
-                str(cbook._get_data_path(f"images/matplotlib_small.{icon_ext}")))
-            large_icon = GdkPixbuf.Pixbuf.new_from_file(
+            self.window.set_icon_from_file(
                 str(cbook._get_data_path(f"images/matplotlib.{icon_ext}")))
-            self.window.set_icon_list([small_icon, large_icon])
 
         self.vbox = Gtk.Box()
         self.vbox.set_property("orientation", Gtk.Orientation.VERTICAL)
@@ -192,7 +196,6 @@ class _FigureManagerGTK(FigureManagerBase):
         self._destroying = True
         self.window.destroy()
         self.canvas.destroy()
-        super().destroy()
 
     @classmethod
     def start_main_loop(cls):
@@ -272,7 +275,7 @@ class _NavigationToolbar2GTK(NavigationToolbar2):
         self.message.set_markup(f'<small>{escaped}</small>')
 
     def draw_rubberband(self, event, x0, y0, x1, y1):
-        height = self.canvas.get_width_height(physical=True)[1]
+        height = self.canvas.figure.bbox.height
         y1 = height - y1
         y0 = height - y0
         rect = [int(val) for val in (x0, y0, x1 - x0, y1 - y0)]
@@ -298,7 +301,7 @@ class _NavigationToolbar2GTK(NavigationToolbar2):
 
     def set_history_buttons(self):
         can_backward = self._nav_stack._pos > 0
-        can_forward = self._nav_stack._pos < len(self._nav_stack) - 1
+        can_forward = self._nav_stack._pos < len(self._nav_stack._elements) - 1
         if 'Back' in self._gtk_ids:
             self._gtk_ids['Back'].set_sensitive(can_backward)
         if 'Forward' in self._gtk_ids:
@@ -321,7 +324,7 @@ class ConfigureSubplotsGTK(backend_tools.ConfigureSubplotsBase):
 
 
 class _BackendGTK(_Backend):
-    backend_version = "{}.{}.{}".format(
+    backend_version = "%s.%s.%s" % (
         Gtk.get_major_version(),
         Gtk.get_minor_version(),
         Gtk.get_micro_version(),

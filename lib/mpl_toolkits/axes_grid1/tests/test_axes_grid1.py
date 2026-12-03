@@ -1,5 +1,4 @@
 from itertools import product
-import io
 import platform
 
 import matplotlib as mpl
@@ -8,8 +7,7 @@ import matplotlib.ticker as mticker
 from matplotlib import cbook
 from matplotlib.backend_bases import MouseEvent
 from matplotlib.colors import LogNorm
-from matplotlib.patches import Circle, Ellipse
-from matplotlib.transforms import Affine2D, Bbox, TransformedBbox
+from matplotlib.transforms import Bbox, TransformedBbox
 from matplotlib.testing.decorators import (
     check_figures_equal, image_comparison, remove_ticks_and_titles)
 
@@ -18,16 +16,16 @@ from mpl_toolkits.axes_grid1 import (
     host_subplot, make_axes_locatable,
     Grid, AxesGrid, ImageGrid)
 from mpl_toolkits.axes_grid1.anchored_artists import (
-    AnchoredAuxTransformBox, AnchoredDrawingArea,
-    AnchoredDirectionArrows, AnchoredSizeBar)
+    AnchoredSizeBar, AnchoredDirectionArrows)
 from mpl_toolkits.axes_grid1.axes_divider import (
     Divider, HBoxDivider, make_axes_area_auto_adjustable, SubplotDivider,
     VBoxDivider)
 from mpl_toolkits.axes_grid1.axes_rgb import RGBAxes
 from mpl_toolkits.axes_grid1.inset_locator import (
-    zoomed_inset_axes, mark_inset, inset_axes, BboxConnectorPatch)
-from mpl_toolkits.axes_grid1.parasite_axes import HostAxes
+    zoomed_inset_axes, mark_inset, inset_axes, BboxConnectorPatch,
+    InsetPosition)
 import mpl_toolkits.axes_grid1.mpl_axes
+
 import pytest
 
 import numpy as np
@@ -61,14 +59,14 @@ def test_divider_append_axes():
     assert bboxes["top"].x1 == bboxes["main"].x1 == bboxes["bottom"].x1
 
 
-@image_comparison(['twin_axes_empty_and_removed.png'], style='mpl20')
+@image_comparison(['twin_axes_empty_and_removed'], extensions=["png"], tol=1)
 def test_twin_axes_empty_and_removed():
     # Purely cosmetic font changes (avoid overlap)
-    mpl.rcParams.update({"font.size": 8, "xtick.labelsize": 8, "ytick.labelsize": 8})
+    mpl.rcParams.update(
+        {"font.size": 8, "xtick.labelsize": 8, "ytick.labelsize": 8})
     generators = ["twinx", "twiny", "twin"]
     modifiers = ["", "host invisible", "twin removed", "twin invisible",
                  "twin removed\nhost invisible"]
-    plt.figure(figsize=(8, 6))
     # Unmodified host subplot at the beginning for reference
     h = host_subplot(len(modifiers)+1, len(generators), 2)
     h.text(0.5, 0.5, "host_subplot",
@@ -89,36 +87,11 @@ def test_twin_axes_empty_and_removed():
     plt.subplots_adjust(wspace=0.5, hspace=1)
 
 
-def test_twin_axes_both_with_units():
-    host = host_subplot(111)
-    host.yaxis.axis_date()
-    host.plot([0, 1, 2], [0, 1, 2])
-    twin = host.twinx()
-    twin.plot(["a", "b", "c"])
-    assert host.get_yticklabels()[0].get_text() == "00:00:00"
-    assert twin.get_yticklabels()[0].get_text() == "a"
-
-
-@pytest.mark.parametrize("twin", ["twinx", "twiny", "twin"])
-def test_twin_axes_offset_text_and_minor_ticks(twin):
-    # The twin's offset text and minor ticks must be on the twin's
-    # side (right/top), not on the host's side (left/bottom).
-    h = host_subplot(111)
-    p = getattr(h, twin)()
-    if twin in ["twinx", "twin"]:
-        assert p.yaxis.offsetText.get_horizontalalignment() == "right"
-        assert not p.yaxis._minor_tick_kw["tick1On"]
-        assert p.yaxis._minor_tick_kw["tick2On"]
-    if twin in ["twiny", "twin"]:
-        assert p.xaxis.offsetText.get_verticalalignment() == "bottom"
-        assert not p.xaxis._minor_tick_kw["tick1On"]
-        assert p.xaxis._minor_tick_kw["tick2On"]
-
-
 def test_axesgrid_colorbar_log_smoketest():
     fig = plt.figure()
     grid = AxesGrid(fig, 111,  # modified to be only subplot
                     nrows_ncols=(1, 1),
+                    ngrids=1,
                     label_mode="L",
                     cbar_location="top",
                     cbar_mode="single",
@@ -148,7 +121,7 @@ def test_inset_locator():
 
     # prepare the demo image
     # Z is a 15x15 array
-    Z = cbook.get_sample_data("axes_grid/bivariate_normal.npy")
+    Z = cbook.get_sample_data("axes_grid/bivariate_normal.npy", np_load=True)
     extent = (-3, 4, -4, 3)
     Z2 = np.zeros((150, 150))
     ny, nx = Z.shape
@@ -189,7 +162,7 @@ def test_inset_axes():
 
     # prepare the demo image
     # Z is a 15x15 array
-    Z = cbook.get_sample_data("axes_grid/bivariate_normal.npy")
+    Z = cbook.get_sample_data("axes_grid/bivariate_normal.npy", np_load=True)
     extent = (-3, 4, -4, 3)
     Z2 = np.zeros((150, 150))
     ny, nx = Z.shape
@@ -270,15 +243,6 @@ def test_inset_axes_complete():
                          bbox_transform=ax.transAxes)
 
 
-def test_inset_axes_tight():
-    # gh-26287 found that inset_axes raised with bbox_inches=tight
-    fig, ax = plt.subplots()
-    inset_axes(ax, width=1.3, height=0.9)
-
-    f = io.BytesIO()
-    fig.savefig(f, bbox_inches="tight")
-
-
 @image_comparison(['fill_facecolor.png'], remove_text=True, style='mpl20')
 def test_fill_facecolor():
     fig, ax = plt.subplots(1, 5)
@@ -357,8 +321,7 @@ def test_fill_facecolor():
     mark_inset(ax[3], axins, loc1=2, loc2=4, fc="g", ec="0.5", fill=False)
 
 
-@image_comparison(['zoomed_axes.png', 'inverted_zoomed_axes.png'], style='mpl20',
-                  tol=0 if platform.machine() == 'x86_64' else 0.03)
+@image_comparison(['zoomed_axes.png', 'inverted_zoomed_axes.png'])
 def test_zooming_with_inverted_axes():
     fig, ax = plt.subplots()
     ax.plot([1, 2, 3], [1, 2, 3])
@@ -373,8 +336,8 @@ def test_zooming_with_inverted_axes():
     inset_ax.axis([1.4, 1.1, 1.4, 1.1])
 
 
-@image_comparison(['anchored_direction_arrows.png'], style='mpl20',
-                  tol=0 if platform.machine() == 'x86_64' else 0.006)
+@image_comparison(['anchored_direction_arrows.png'],
+                  tol=0 if platform.machine() == 'x86_64' else 0.01)
 def test_anchored_direction_arrows():
     fig, ax = plt.subplots()
     ax.imshow(np.zeros((10, 10)), interpolation='nearest')
@@ -383,8 +346,7 @@ def test_anchored_direction_arrows():
     ax.add_artist(simple_arrow)
 
 
-@image_comparison(['anchored_direction_arrows_many_args.png'], style='mpl20',
-                  tol=0.002)
+@image_comparison(['anchored_direction_arrows_many_args.png'])
 def test_anchored_direction_arrows_many_args():
     fig, ax = plt.subplots()
     ax.imshow(np.ones((10, 10)))
@@ -432,19 +394,13 @@ def test_image_grid_single_bottom():
 
     fig = plt.figure(1, (2.5, 1.5))
     grid = ImageGrid(fig, (0, 0, 1, 1), nrows_ncols=(1, 3),
-                     axes_pad=(0.2, 0.15), cbar_mode="single", cbar_pad=0.3,
+                     axes_pad=(0.2, 0.15), cbar_mode="single",
                      cbar_location="bottom", cbar_size="10%", label_mode="1")
     # 4-tuple rect => Divider, isinstance will give True for SubplotDivider
     assert type(grid.get_divider()) is Divider
     for i in range(3):
         im = grid[i].imshow(imdata, interpolation='none')
     grid.cbar_axes[0].colorbar(im)
-
-
-def test_image_grid_label_mode_invalid():
-    fig = plt.figure()
-    with pytest.raises(ValueError, match="'foo' is not a valid value for mode"):
-        ImageGrid(fig, (0, 0, 1, 1), (2, 1), label_mode="foo")
 
 
 @image_comparison(['image_grid.png'],
@@ -475,26 +431,6 @@ def test_gettightbbox():
     bbox = fig.get_tightbbox(fig.canvas.get_renderer())
     np.testing.assert_array_almost_equal(bbox.extents,
                                          [-17.7, -13.9, 7.2, 5.4])
-
-
-def test_gettightbbox_parasite():
-    fig = plt.figure()
-
-    y0 = 0.3
-    horiz = [Size.Scaled(1.0)]
-    vert = [Size.Scaled(1.0)]
-    ax0_div = Divider(fig, [0.1, y0, 0.8, 0.2], horiz, vert)
-    ax1_div = Divider(fig, [0.1, 0.5, 0.8, 0.4], horiz, vert)
-
-    ax0 = fig.add_subplot(
-        xticks=[], yticks=[], axes_locator=ax0_div.new_locator(nx=0, ny=0))
-    ax1 = fig.add_subplot(
-        axes_class=HostAxes, axes_locator=ax1_div.new_locator(nx=0, ny=0))
-    aux_ax = ax1.get_aux_axes(Affine2D())
-
-    fig.canvas.draw()
-    rdr = fig.canvas.get_renderer()
-    assert rdr.get_canvas_width_height()[1] * y0 / fig.dpi == fig.get_tightbbox(rdr).y0
 
 
 @pytest.mark.parametrize("click_on", ["big", "small"])
@@ -543,7 +479,7 @@ def test_picking_callbacks_overlap(big_on_axes, small_on_axes, click_on):
     if click_axes is axes["parasite"]:
         click_axes = axes["host"]
     (x, y) = click_axes.transAxes.transform(axes_coords)
-    m = MouseEvent("button_press_event", click_axes.get_figure(root=True).canvas, x, y,
+    m = MouseEvent("button_press_event", click_axes.figure.canvas, x, y,
                    button=1)
     click_axes.pick(m)
     # Checks
@@ -553,29 +489,6 @@ def test_picking_callbacks_overlap(big_on_axes, small_on_axes, click_on):
     assert big in event_rects
     if click_on == "small":
         assert small in event_rects
-
-
-@image_comparison(['anchored_artists.png'], remove_text=True, style='mpl20')
-def test_anchored_artists():
-    fig, ax = plt.subplots(figsize=(3, 3))
-    ada = AnchoredDrawingArea(40, 20, 0, 0, loc='upper right', pad=0.,
-                              frameon=False)
-    p1 = Circle((10, 10), 10)
-    ada.drawing_area.add_artist(p1)
-    p2 = Circle((30, 10), 5, fc="r")
-    ada.drawing_area.add_artist(p2)
-    ax.add_artist(ada)
-
-    box = AnchoredAuxTransformBox(ax.transData, loc='upper left')
-    el = Ellipse((0, 0), width=0.1, height=0.4, angle=30, color='cyan')
-    box.drawing_area.add_artist(el)
-    ax.add_artist(box)
-
-    asb = AnchoredSizeBar(ax.transData, 0.2, r"0.2 units", loc='lower right',
-                          pad=0.3, borderpad=0.4, sep=4, fill_bar=True,
-                          frameon=False, label_top=True, prop={'size': 20},
-                          size_vertical=0.05, color='green')
-    ax.add_artist(asb)
 
 
 def test_hbox_divider():
@@ -648,25 +561,20 @@ def test_grid_axes_position(direction):
     fig = plt.figure()
     grid = Grid(fig, 111, (2, 2), direction=direction)
     loc = [ax.get_axes_locator() for ax in np.ravel(grid.axes_row)]
-    # Test nx.
-    assert loc[1].args[0] > loc[0].args[0]
-    assert loc[0].args[0] == loc[2].args[0]
-    assert loc[3].args[0] == loc[1].args[0]
-    # Test ny.
-    assert loc[2].args[1] < loc[0].args[1]
-    assert loc[0].args[1] == loc[1].args[1]
-    assert loc[3].args[1] == loc[2].args[1]
+    assert loc[1]._nx > loc[0]._nx and loc[2]._ny < loc[0]._ny
+    assert loc[0]._nx == loc[2]._nx and loc[0]._ny == loc[1]._ny
+    assert loc[3]._nx == loc[1]._nx and loc[3]._ny == loc[2]._ny
 
 
-@pytest.mark.parametrize('rect, n_axes, error, message', (
+@pytest.mark.parametrize('rect, ngrids, error, message', (
     ((1, 1), None, TypeError, "Incorrect rect format"),
-    (111, -1, ValueError, "n_axes must be positive"),
-    (111, 7, ValueError, "n_axes must be positive"),
+    (111, -1, ValueError, "ngrids must be positive"),
+    (111, 7, ValueError, "ngrids must be positive"),
 ))
-def test_grid_errors(rect, n_axes, error, message):
+def test_grid_errors(rect, ngrids, error, message):
     fig = plt.figure()
     with pytest.raises(error, match=message):
-        Grid(fig, rect, (2, 3), n_axes=n_axes)
+        Grid(fig, rect, (2, 3), ngrids=ngrids)
 
 
 @pytest.mark.parametrize('anchor, error, message', (
@@ -681,7 +589,7 @@ def test_divider_errors(anchor, error, message):
                 anchor=anchor)
 
 
-@check_figures_equal()
+@check_figures_equal(extensions=["png"])
 def test_mark_inset_unstales_viewlim(fig_test, fig_ref):
     inset, full = fig_test.subplots(1, 2)
     full.plot([0, 5], [0, 5])
@@ -699,7 +607,7 @@ def test_mark_inset_unstales_viewlim(fig_test, fig_ref):
 
 def test_auto_adjustable():
     fig = plt.figure()
-    ax = fig.add_axes((0, 0, 1, 1))
+    ax = fig.add_axes([0, 0, 1, 1])
     pad = 0.1
     make_axes_area_auto_adjustable(ax, pad=pad)
     fig.canvas.draw()
@@ -710,9 +618,7 @@ def test_auto_adjustable():
     assert tbb.y1 == pytest.approx(fig.bbox.height - pad * fig.dpi)
 
 
-# Update style when regenerating the test image
-@image_comparison(['rgb_axes.png'], remove_text=True,
-                  style=('classic', '_classic_test_patch'))
+@image_comparison(['rgb_axes.png'], remove_text=True)
 def test_rgb_axes():
     fig = plt.figure()
     ax = RGBAxes(fig, (0.1, 0.1, 0.8, 0.8), pad=0.1)
@@ -723,13 +629,25 @@ def test_rgb_axes():
     ax.imshow_rgb(r, g, b, interpolation='none')
 
 
+@image_comparison(['insetposition.png'], remove_text=True)
+def test_insetposition():
+    fig, ax = plt.subplots(figsize=(2, 2))
+    ax_ins = plt.axes([0, 0, 1, 1])
+    ip = InsetPosition(ax, [0.2, 0.25, 0.5, 0.4])
+    ax_ins.set_axes_locator(ip)
+
+
 # The original version of this test relied on mpl_toolkits's slightly different
 # colorbar implementation; moving to matplotlib's own colorbar implementation
 # caused the small image comparison error.
 @image_comparison(['imagegrid_cbar_mode.png'],
                   remove_text=True, style='mpl20', tol=0.3)
 def test_imagegrid_cbar_mode_edge():
-    arr = np.arange(16).reshape((4, 4))
+    # Remove this line when this test image is regenerated.
+    plt.rcParams['pcolormesh.snap'] = False
+
+    X, Y = np.meshgrid(np.linspace(0, 6, 30), np.linspace(0, 6, 30))
+    arr = np.sin(X) * np.cos(Y) + 1j*(np.sin(3*Y) * np.cos(Y/2.))
 
     fig = plt.figure(figsize=(18, 9))
 
@@ -745,12 +663,12 @@ def test_imagegrid_cbar_mode_edge():
                          cbar_location=location,
                          cbar_size='20%',
                          cbar_mode='edge')
-        ax1, ax2, ax3, ax4 = grid
+        ax1, ax2, ax3, ax4, = grid
 
-        ax1.imshow(arr, cmap='nipy_spectral')
-        ax2.imshow(arr.T, cmap='hot')
-        ax3.imshow(np.hypot(arr, arr.T), cmap='jet')
-        ax4.imshow(np.arctan2(arr, arr.T), cmap='hsv')
+        ax1.imshow(arr.real, cmap='nipy_spectral')
+        ax2.imshow(arr.imag, cmap='hot')
+        ax3.imshow(np.abs(arr), cmap='jet')
+        ax4.imshow(np.arctan2(arr.imag, arr.real), cmap='hsv')
 
         # In each row/column, the "first" colorbars must be overwritten by the
         # "second" ones.  To achieve this, clear out the axes first.
@@ -766,45 +684,3 @@ def test_imagegrid():
     im = ax.imshow([[1, 2]], norm=mpl.colors.LogNorm())
     cb = ax.cax.colorbar(im)
     assert isinstance(cb.locator, mticker.LogLocator)
-
-
-def test_removal():
-    import matplotlib.pyplot as plt
-    import mpl_toolkits.axisartist as AA
-    fig = plt.figure()
-    ax = host_subplot(111, axes_class=AA.Axes, figure=fig)
-    col = ax.fill_between(range(5), 0, range(5))
-    fig.canvas.draw()
-    col.remove()
-    fig.canvas.draw()
-
-
-@image_comparison(['anchored_locator_base_call.png'], style="mpl20")
-def test_anchored_locator_base_call():
-    fig = plt.figure(figsize=(3, 3))
-    fig1, fig2 = fig.subfigures(nrows=2, ncols=1)
-
-    ax = fig1.subplots()
-    ax.set(aspect=1, xlim=(-15, 15), ylim=(-20, 5))
-    ax.set(xticks=[], yticks=[])
-
-    Z = cbook.get_sample_data("axes_grid/bivariate_normal.npy")
-    extent = (-3, 4, -4, 3)
-
-    axins = zoomed_inset_axes(ax, zoom=2, loc="upper left")
-    axins.set(xticks=[], yticks=[])
-
-    axins.imshow(Z, extent=extent, origin="lower")
-
-
-def test_grid_with_axes_class_not_overriding_axis():
-    Grid(plt.figure(), 111, (2, 2), axes_class=mpl.axes.Axes)
-    RGBAxes(plt.figure(), 111, axes_class=mpl.axes.Axes)
-
-
-def test_grid_n_axes():
-    fig = plt.figure()
-    grid = Grid(fig, 111, (3, 3), n_axes=5)
-    assert len(fig.axes) == grid.n_axes == 5
-    with pytest.warns(mpl.MatplotlibDeprecationWarning, match="ngrids attribute"):
-        assert grid.ngrids == 5

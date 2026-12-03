@@ -6,13 +6,16 @@
    :members:
    :show-inheritance:
 
-Built-in projections
-====================
-Matplotlib has built-in support for polar and some geographic projections.
-See the following pages for more information:
+``matplotlib.projections.polar``
+================================
 
-.. toctree::
-   :maxdepth: 1
+.. automodule:: matplotlib.projections.polar
+   :members:
+   :show-inheritance:
 
-   projections/polar
-   projections/geo
+``matplotlib.projections.geo``
+==============================
+
+.. automodule:: matplotlib.projections.geo
+   :members:
+   :show-inheritance:

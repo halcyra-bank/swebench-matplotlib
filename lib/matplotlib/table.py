@@ -24,16 +24,12 @@ The cell (0, 0) is positioned at the top left.
 Thanks to John Gill for providing the class and table.
 """
 
-import numpy as np
-
-from . import _api, _docstring, cbook
+from . import _api, _docstring
 from .artist import Artist, allow_rasterization
 from .patches import Rectangle
 from .text import Text
 from .transforms import Bbox
 from .path import Path
-
-from .cbook import _is_pandas_dataframe
 
 
 class Cell(Rectangle):
@@ -55,12 +51,14 @@ class Cell(Rectangle):
                      'vertical':     'RL'
                      }
 
-    def __init__(self, xy, width, height, *,
+    @_api.make_keyword_only("3.6", name="edgecolor")
+    def __init__(self, xy, width, height,
                  edgecolor='k', facecolor='w',
                  fill=True,
                  text='',
-                 loc='right',
+                 loc=None,
                  fontproperties=None,
+                 *,
                  visible_edges='closed',
                  ):
         """
@@ -72,21 +70,20 @@ class Cell(Rectangle):
             The cell width.
         height : float
             The cell height.
-        edgecolor : :mpltype:`color`, default: 'k'
+        edgecolor : color
             The color of the cell border.
-        facecolor : :mpltype:`color`, default: 'w'
+        facecolor : color
             The cell facecolor.
-        fill : bool, default: True
+        fill : bool
             Whether the cell background is filled.
-        text : str, optional
+        text : str
             The cell text.
-        loc : {'right', 'center', 'left'}
+        loc : {'left', 'center', 'right'}, default: 'right'
             The alignment of the text within the cell.
-        fontproperties : dict, optional
+        fontproperties : dict
             A dict defining the font properties of the text. Supported keys and
             values are the keyword arguments accepted by `.FontProperties`.
-        visible_edges : {'closed', 'open', 'horizontal', 'vertical'} or \
-substring of 'BRTL'
+        visible_edges : str, default: 'closed'
             The cell edges to be drawn with a line: a substring of 'BRTL'
             (bottom, right, top, left), or one of 'open' (no edges drawn),
             'closed' (all edges drawn), 'horizontal' (bottom and top),
@@ -100,13 +97,15 @@ substring of 'BRTL'
         self.visible_edges = visible_edges
 
         # Create text object
+        if loc is None:
+            loc = 'right'
         self._loc = loc
         self._text = Text(x=xy[0], y=xy[1], clip_on=False,
                           text=text, fontproperties=fontproperties,
                           horizontalalignment=loc, verticalalignment='center')
 
-    def set_transform(self, t):
-        super().set_transform(t)
+    def set_transform(self, trans):
+        super().set_transform(trans)
         # the text does not get the transform!
         self.stale = True
 
@@ -140,43 +139,14 @@ substring of 'BRTL'
 
     @allow_rasterization
     def draw(self, renderer):
-        """
-        Draw the cell: its face, then its visible edges, then its text.
-
-        This is only used for standalone cells.  Cells in a `.Table` are not
-        drawn through this method; instead, `.Table.draw` runs each of the
-        passes over all its cells, so that the face of a cell does not paint
-        over the visible edges of its neighbors.
-
-        Notes
-        -----
-        `.Cell.get_path` describes only the `.Cell.visible_edges`, and
-        filling that path would leave the face (partially) unpainted if some
-        edges are hidden.  The face and the edges are therefore drawn in
-        separate passes.
-        """
         if not self.get_visible():
             return
-        self._draw_face(renderer)
-        self._draw_edges(renderer)
-        self._draw_text(renderer)
-        self.stale = False
-
-    def _draw_face(self, renderer):
-        """Draw the face (and hatch) over the full rectangle, without edges."""
-        with cbook._setattr_cm(self, get_path=super().get_path,
-                               _edgecolor=(0, 0, 0, 0)):
-            super().draw(renderer)
-
-    def _draw_edges(self, renderer):
-        """Draw the visible edges only, without face and hatch."""
-        with cbook._setattr_cm(self, _facecolor=(0, 0, 0, 0), _hatch=None):
-            super().draw(renderer)
-
-    def _draw_text(self, renderer):
-        """Position and draw the text."""
+        # draw the rectangle
+        super().draw(renderer)
+        # position the text
         self._set_text_position(renderer)
         self._text.draw(renderer)
+        self.stale = False
 
     def _set_text_position(self, renderer):
         """Set text up so it is drawn in the right place."""
@@ -206,7 +176,7 @@ substring of 'BRTL'
         l, b, w, h = self.get_text_bounds(renderer)
         return w * (1.0 + (2.0 * self.PAD))
 
-    @_docstring.interpd
+    @_docstring.dedent_interpd
     def set_text_props(self, **kwargs):
         """
         Update the text properties.
@@ -269,13 +239,6 @@ class Table(Artist):
     """
     A table of cells.
 
-    .. note::
-
-        ``table()`` has some fundamental design limitations and will not be
-        developed further. If you need more functionality, consider
-        `blume <https://github.com/swfiua/blume>`__.
-
-
     The table consists of a grid of cells, which are indexed by (row, column).
 
     For a simple table, you'll have a full grid of cells with indices from
@@ -317,12 +280,12 @@ class Table(Artist):
         """
         Parameters
         ----------
-        ax : `~matplotlib.axes.Axes`
+        ax : `matplotlib.axes.Axes`
             The `~.axes.Axes` to plot the table into.
-        loc : str, optional
+        loc : str
             The position of the cell with respect to *ax*. This must be one of
             the `~.Table.codes`.
-        bbox : `.Bbox` or [xmin, ymin, width, height], optional
+        bbox : `.Bbox` or None
             A bounding box to draw the table into. If this is not *None*, this
             overrides *loc*.
 
@@ -340,7 +303,7 @@ class Table(Artist):
                     "Unrecognized location {!r}. Valid locations are\n\t{}"
                     .format(loc, '\n\t'.join(self.codes)))
             loc = self.codes[loc]
-        self.set_figure(ax.get_figure(root=False))
+        self.set_figure(ax.figure)
         self._axes = ax
         self._loc = loc
         self._bbox = bbox
@@ -391,7 +354,7 @@ class Table(Artist):
         except Exception as err:
             raise KeyError('Only tuples length 2 are accepted as '
                            'coordinates') from err
-        cell.set_figure(self.get_figure(root=False))
+        cell.set_figure(self.figure)
         cell.set_transform(self.get_transform())
         cell.set_clip_on(False)
         self._cells[row, col] = cell
@@ -426,7 +389,7 @@ class Table(Artist):
         self.stale = True
 
     def _approx_text_height(self):
-        return (self.FONTSIZE / 72.0 * self.get_figure(root=True).dpi /
+        return (self.FONTSIZE / 72.0 * self.figure.dpi /
                 self._axes.bbox.height * 1.2)
 
     @allow_rasterization
@@ -436,7 +399,7 @@ class Table(Artist):
         # Need a renderer to do hit tests on mouseevent; assume the last one
         # will do
         if renderer is None:
-            renderer = self.get_figure(root=True)._get_renderer()
+            renderer = self.figure._get_renderer()
         if renderer is None:
             raise RuntimeError('No renderer defined')
 
@@ -445,17 +408,8 @@ class Table(Artist):
         renderer.open_group('table', gid=self.get_gid())
         self._update_positions(renderer)
 
-        # Draw all faces before all edges, so that the face of a cell does not
-        # paint over the visible edges of its neighbors, and all text last.
-        cells = [cell for key, cell in sorted(self._cells.items())
-                 if cell.get_visible()]
-        for cell in cells:
-            cell._draw_face(renderer)
-        for cell in cells:
-            cell._draw_edges(renderer)
-        for cell in cells:
-            cell._draw_text(renderer)
-            cell.stale = False
+        for key in sorted(self._cells):
+            self._cells[key].draw(renderer)
 
         renderer.close_group('table')
         self.stale = False
@@ -474,11 +428,12 @@ class Table(Artist):
 
     def contains(self, mouseevent):
         # docstring inherited
-        if self._different_canvas(mouseevent):
-            return False, {}
+        inside, info = self._default_contains(mouseevent)
+        if inside is not None:
+            return inside, info
         # TODO: Return index of the cell containing the cursor so that the user
         # doesn't have to bind to each one individually.
-        renderer = self.get_figure(root=True)._get_renderer()
+        renderer = self.figure._get_renderer()
         if renderer is not None:
             boxes = [cell.get_window_extent(renderer)
                      for (row, col), cell in self._cells.items()
@@ -495,7 +450,7 @@ class Table(Artist):
     def get_window_extent(self, renderer=None):
         # docstring inherited
         if renderer is None:
-            renderer = self.get_figure(root=True)._get_renderer()
+            renderer = self.figure._get_renderer()
         self._update_positions(renderer)
         boxes = [cell.get_window_extent(renderer)
                  for cell in self._cells.values()]
@@ -541,11 +496,14 @@ class Table(Artist):
         col : int or sequence of ints
             The indices of the columns to auto-scale.
         """
-        col1d = np.atleast_1d(col)
-        if not np.issubdtype(col1d.dtype, np.integer):
-            raise TypeError("col must be an int or sequence of ints.")
-        for cell in col1d:
-            self._autoColumns.append(cell)
+        # check for col possibility on iteration
+        try:
+            iter(col)
+        except (TypeError, AttributeError):
+            self._autoColumns.append(col)
+        else:
+            for cell in col:
+                self._autoColumns.append(cell)
 
         self.stale = True
 
@@ -637,10 +595,7 @@ class Table(Artist):
 
         if self._bbox is not None:
             # Position according to bbox
-            if isinstance(self._bbox, Bbox):
-                rl, rb, rw, rh = self._bbox.bounds
-            else:
-                rl, rb, rw, rh = self._bbox
+            rl, rb, rw, rh = self._bbox
             self.scale(rw / w, rh / h)
             ox = rl - l
             oy = rb - b
@@ -692,7 +647,7 @@ class Table(Artist):
         return self._cells
 
 
-@_docstring.interpd
+@_docstring.dedent_interpd
 def table(ax,
           cellText=None, cellColours=None,
           cellLoc='right', colWidths=None,
@@ -702,12 +657,6 @@ def table(ax,
           **kwargs):
     """
     Add a table to an `~.axes.Axes`.
-
-    .. note::
-
-        ``table()`` has some fundamental design limitations and will not be
-        developed further. If you need more functionality, consider
-        `blume <https://github.com/swfiua/blume>`__.
 
     At least one of *cellText* or *cellColours* must be specified. These
     parameters must be 2D lists, in which the outer lists define the rows and
@@ -719,20 +668,20 @@ def table(ax,
     *colLoc* respectively.
 
     For finer grained control over tables, use the `.Table` class and add it to
-    the Axes with `.Axes.add_table`.
+    the axes with `.Axes.add_table`.
 
     Parameters
     ----------
-    cellText : 2D list of str or pandas.DataFrame, optional
+    cellText : 2D list of str, optional
         The texts to place into the table cells.
 
         *Note*: Line breaks in the strings are currently not accounted for and
         will result in the text exceeding the cell boundaries.
 
-    cellColours : 2D list of :mpltype:`color`, optional
+    cellColours : 2D list of colors, optional
         The background colors of the cells.
 
-    cellLoc : {'right', 'center', 'left'}
+    cellLoc : {'left', 'center', 'right'}, default: 'right'
         The alignment of the text within the cells.
 
     colWidths : list of float, optional
@@ -742,30 +691,30 @@ def table(ax,
     rowLabels : list of str, optional
         The text of the row header cells.
 
-    rowColours : list of :mpltype:`color`, optional
+    rowColours : list of colors, optional
         The colors of the row header cells.
 
-    rowLoc : {'left', 'center', 'right'}
+    rowLoc : {'left', 'center', 'right'}, default: 'left'
         The text alignment of the row header cells.
 
     colLabels : list of str, optional
         The text of the column header cells.
 
-    colColours : list of :mpltype:`color`, optional
+    colColours : list of colors, optional
         The colors of the column header cells.
 
-    colLoc : {'center', 'left', 'right'}
+    colLoc : {'left', 'center', 'right'}, default: 'left'
         The text alignment of the column header cells.
 
-    loc : str, default: 'bottom'
+    loc : str, optional
         The position of the cell with respect to *ax*. This must be one of
         the `~.Table.codes`.
 
-    bbox : `.Bbox` or [xmin, ymin, width, height], optional
+    bbox : `.Bbox`, optional
         A bounding box to draw the table into. If this is not *None*, this
         overrides *loc*.
 
-    edges : {'closed', 'open', 'horizontal', 'vertical'} or substring of 'BRTL'
+    edges : substring of 'BRTL' or {'open', 'closed', 'horizontal', 'vertical'}
         The cell edges to be drawn with a line. See also
         `~.Cell.visible_edges`.
 
@@ -793,35 +742,20 @@ def table(ax,
         cols = len(cellColours[0])
         cellText = [[''] * cols] * rows
 
-    # Check if we have a Pandas DataFrame
-    if _is_pandas_dataframe(cellText):
-        # if rowLabels/colLabels are empty, use DataFrame entries.
-        # Otherwise, throw an error.
-        if rowLabels is None:
-            rowLabels = cellText.index
-        else:
-            raise ValueError("rowLabels cannot be used alongside Pandas DataFrame")
-        if colLabels is None:
-            colLabels = cellText.columns
-        else:
-            raise ValueError("colLabels cannot be used alongside Pandas DataFrame")
-        # Update cellText with only values
-        cellText = cellText.values
-
     rows = len(cellText)
     cols = len(cellText[0])
     for row in cellText:
         if len(row) != cols:
-            raise ValueError(f"Each row in 'cellText' must have {cols} "
-                             "columns")
+            raise ValueError("Each row in 'cellText' must have {} columns"
+                             .format(cols))
 
     if cellColours is not None:
         if len(cellColours) != rows:
-            raise ValueError(f"'cellColours' must have {rows} rows")
+            raise ValueError("'cellColours' must have {} rows".format(rows))
         for row in cellColours:
             if len(row) != cols:
-                raise ValueError("Each row in 'cellColours' must have "
-                                 f"{cols} columns")
+                raise ValueError("Each row in 'cellColours' must have {} "
+                                 "columns".format(cols))
     else:
         cellColours = ['w' * cols] * rows
 
@@ -841,7 +775,7 @@ def table(ax,
 
     if rowLabels is not None:
         if len(rowLabels) != rows:
-            raise ValueError(f"'rowLabels' must be of length {rows}")
+            raise ValueError("'rowLabels' must be of length {0}".format(rows))
 
     # If we have column labels, need to shift
     # the text and colour arrays down 1 row
@@ -888,10 +822,6 @@ def table(ax,
                            loc=rowLoc)
         if rowLabelWidth == 0:
             table.auto_set_column_width(-1)
-
-    # set_fontsize is only effective after cells are added
-    if "fontsize" in kwargs:
-        table.set_fontsize(kwargs["fontsize"])
 
     ax.add_table(table)
     return table

@@ -7,6 +7,5 @@ dependency to building the docs.
 
 .. redirect-from:: /api/backend_wxagg_api
 
-.. module:: matplotlib.backends.backend_wx
 .. module:: matplotlib.backends.backend_wxagg
 .. module:: matplotlib.backends.backend_wxcairo

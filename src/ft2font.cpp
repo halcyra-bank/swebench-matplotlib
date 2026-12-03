@@ -1,38 +1,116 @@
 /* -*- mode: c++; c-basic-offset: 4 -*- */
 
-#include "ft2font.h"
-#include "mplutils.h"
+#define NO_IMPORT_ARRAY
 
 #include <algorithm>
-#include <cstdio>
 #include <iterator>
-#include <map>
-#include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
-#include <vector>
+
+#include "ft2font.h"
+#include "mplutils.h"
+#include "numpy_cpp.h"
+#include "py_exceptions.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846264338328
 #endif
 
-FT2Image::FT2Image(unsigned long width, unsigned long height)
-    : m_buffer((unsigned char *)calloc(width * height, 1)), m_width(width), m_height(height)
+/**
+ To improve the hinting of the fonts, this code uses a hack
+ presented here:
+
+ http://agg.sourceforge.net/antigrain.com/research/font_rasterization/index.html
+
+ The idea is to limit the effect of hinting in the x-direction, while
+ preserving hinting in the y-direction.  Since freetype does not
+ support this directly, the dpi in the x-direction is set higher than
+ in the y-direction, which affects the hinting grid.  Then, a global
+ transform is placed on the font to shrink it back to the desired
+ size.  While it is a bit surprising that the dpi setting affects
+ hinting, whereas the global transform does not, this is documented
+ behavior of FreeType, and therefore hopefully unlikely to change.
+ The FreeType 2 tutorial says:
+
+      NOTE: The transformation is applied to every glyph that is
+      loaded through FT_Load_Glyph and is completely independent of
+      any hinting process. This means that you won't get the same
+      results if you load a glyph at the size of 24 pixels, or a glyph
+      at the size at 12 pixels scaled by 2 through a transform,
+      because the hints will have been computed differently (except
+      you have disabled hints).
+ */
+
+FT_Library _ft2Library;
+
+// FreeType error codes; loaded as per fterror.h.
+static char const* ft_error_string(FT_Error error) {
+#undef __FTERRORS_H__
+#define FT_ERROR_START_LIST     switch (error) {
+#define FT_ERRORDEF( e, v, s )    case v: return s;
+#define FT_ERROR_END_LIST         default: return NULL; }
+#include FT_ERRORS_H
+}
+
+void throw_ft_error(std::string message, FT_Error error) {
+    char const* s = ft_error_string(error);
+    std::ostringstream os("");
+    if (s) {
+        os << message << " (" << s << "; error code 0x" << std::hex << error << ")";
+    } else {  // Should not occur, but don't add another error from failed lookup.
+        os << message << " (error code 0x" << std::hex << error << ")";
+    }
+    throw std::runtime_error(os.str());
+}
+
+FT2Image::FT2Image() : m_dirty(true), m_buffer(NULL), m_width(0), m_height(0)
 {
+}
+
+FT2Image::FT2Image(unsigned long width, unsigned long height)
+    : m_dirty(true), m_buffer(NULL), m_width(0), m_height(0)
+{
+    resize(width, height);
 }
 
 FT2Image::~FT2Image()
 {
-    free(m_buffer);
+    delete[] m_buffer;
 }
 
-void draw_bitmap(
-    py::array_t<uint8_t, py::array::c_style> im, FT_Bitmap *bitmap, FT_Int x, FT_Int y)
+void FT2Image::resize(long width, long height)
 {
-    auto buf = im.mutable_data(0);
+    if (width <= 0) {
+        width = 1;
+    }
+    if (height <= 0) {
+        height = 1;
+    }
+    size_t numBytes = width * height;
 
-    FT_Int image_width = (FT_Int)im.shape(1);
-    FT_Int image_height = (FT_Int)im.shape(0);
+    if ((unsigned long)width != m_width || (unsigned long)height != m_height) {
+        if (numBytes > m_width * m_height) {
+            delete[] m_buffer;
+            m_buffer = NULL;
+            m_buffer = new unsigned char[numBytes];
+        }
+
+        m_width = (unsigned long)width;
+        m_height = (unsigned long)height;
+    }
+
+    if (numBytes && m_buffer) {
+        memset(m_buffer, 0, numBytes);
+    }
+
+    m_dirty = true;
+}
+
+void FT2Image::draw_bitmap(FT_Bitmap *bitmap, FT_Int x, FT_Int y)
+{
+    FT_Int image_width = (FT_Int)m_width;
+    FT_Int image_height = (FT_Int)m_height;
     FT_Int char_width = bitmap->width;
     FT_Int char_height = bitmap->rows;
 
@@ -46,14 +124,14 @@ void draw_bitmap(
 
     if (bitmap->pixel_mode == FT_PIXEL_MODE_GRAY) {
         for (FT_Int i = y1; i < y2; ++i) {
-            unsigned char *dst = buf + (i * image_width + x1);
+            unsigned char *dst = m_buffer + (i * image_width + x1);
             unsigned char *src = bitmap->buffer + (((i - y_offset) * bitmap->pitch) + x_start);
             for (FT_Int j = x1; j < x2; ++j, ++dst, ++src)
                 *dst |= *src;
         }
     } else if (bitmap->pixel_mode == FT_PIXEL_MODE_MONO) {
         for (FT_Int i = y1; i < y2; ++i) {
-            unsigned char *dst = buf + (i * image_width + x1);
+            unsigned char *dst = m_buffer + (i * image_width + x1);
             unsigned char *src = bitmap->buffer + ((i - y_offset) * bitmap->pitch);
             for (FT_Int j = x1; j < x2; ++j, ++dst) {
                 int x = (j - x1 + x_start);
@@ -64,6 +142,29 @@ void draw_bitmap(
     } else {
         throw std::runtime_error("Unknown pixel mode");
     }
+
+    m_dirty = true;
+}
+
+void FT2Image::draw_rect(unsigned long x0, unsigned long y0, unsigned long x1, unsigned long y1)
+{
+    if (x0 > m_width || x1 > m_width || y0 > m_height || y1 > m_height) {
+        throw std::runtime_error("Rect coords outside image bounds");
+    }
+
+    size_t top = y0 * m_width;
+    size_t bottom = y1 * m_width;
+    for (size_t i = x0; i < x1 + 1; ++i) {
+        m_buffer[i + top] = 255;
+        m_buffer[i + bottom] = 255;
+    }
+
+    for (size_t j = y0 + 1; j < y1; ++j) {
+        m_buffer[x0 + j * m_width] = 255;
+        m_buffer[x1 + j * m_width] = 255;
+    }
+
+    m_dirty = true;
 }
 
 void
@@ -79,28 +180,67 @@ FT2Image::draw_rect_filled(unsigned long x0, unsigned long y0, unsigned long x1,
             m_buffer[i + j * m_width] = 255;
         }
     }
+
+    m_dirty = true;
 }
 
-// ft_outline_decomposer should be passed to FT_Outline_Decompose.
+static void ft_glyph_warn(FT_ULong charcode)
+{
+    PyObject *text_helpers = NULL, *tmp = NULL;
+    if (!(text_helpers = PyImport_ImportModule("matplotlib._text_helpers")) ||
+        !(tmp = PyObject_CallMethod(text_helpers, "warn_on_missing_glyph", "k", charcode))) {
+        goto exit;
+    }
+exit:
+    Py_XDECREF(text_helpers);
+    Py_XDECREF(tmp);
+    if (PyErr_Occurred()) {
+        throw py::exception();
+    }
+}
+
+static FT_UInt
+ft_get_char_index_or_warn(FT_Face face, FT_ULong charcode, bool warn = true)
+{
+    FT_UInt glyph_index = FT_Get_Char_Index(face, charcode);
+    if (glyph_index) {
+        return glyph_index;
+    }
+    if (warn) {
+        ft_glyph_warn(charcode);
+    }
+    return 0;
+}
+
+// ft_outline_decomposer should be passed to FT_Outline_Decompose.  On the
+// first pass, vertices and codes are set to NULL, and index is simply
+// incremented for each vertex that should be inserted, so that it is set, at
+// the end, to the total number of vertices.  On a second pass, vertices and
+// codes should point to correctly sized arrays, and index set again to zero,
+// to get fill vertices and codes with the outline decomposition.
 struct ft_outline_decomposer
 {
-    std::vector<double> &vertices;
-    std::vector<unsigned char> &codes;
+    int index;
+    double* vertices;
+    unsigned char* codes;
 };
 
 static int
 ft_outline_move_to(FT_Vector const* to, void* user)
 {
     ft_outline_decomposer* d = reinterpret_cast<ft_outline_decomposer*>(user);
-    if (!d->vertices.empty()) {
-        // Appending CLOSEPOLY is important to make patheffects work.
-        d->vertices.push_back(0);
-        d->vertices.push_back(0);
-        d->codes.push_back(CLOSEPOLY);
+    if (d->codes) {
+        if (d->index) {
+            // Appending CLOSEPOLY is important to make patheffects work.
+            *(d->vertices++) = 0;
+            *(d->vertices++) = 0;
+            *(d->codes++) = CLOSEPOLY;
+        }
+        *(d->vertices++) = to->x / 64.;
+        *(d->vertices++) = to->y / 64.;
+        *(d->codes++) = MOVETO;
     }
-    d->vertices.push_back(to->x * (1. / 64.));
-    d->vertices.push_back(to->y * (1. / 64.));
-    d->codes.push_back(MOVETO);
+    d->index += d->index ? 2 : 1;
     return 0;
 }
 
@@ -108,9 +248,12 @@ static int
 ft_outline_line_to(FT_Vector const* to, void* user)
 {
     ft_outline_decomposer* d = reinterpret_cast<ft_outline_decomposer*>(user);
-    d->vertices.push_back(to->x * (1. / 64.));
-    d->vertices.push_back(to->y * (1. / 64.));
-    d->codes.push_back(LINETO);
+    if (d->codes) {
+        *(d->vertices++) = to->x / 64.;
+        *(d->vertices++) = to->y / 64.;
+        *(d->codes++) = LINETO;
+    }
+    d->index++;
     return 0;
 }
 
@@ -118,12 +261,15 @@ static int
 ft_outline_conic_to(FT_Vector const* control, FT_Vector const* to, void* user)
 {
     ft_outline_decomposer* d = reinterpret_cast<ft_outline_decomposer*>(user);
-    d->vertices.push_back(control->x * (1. / 64.));
-    d->vertices.push_back(control->y * (1. / 64.));
-    d->vertices.push_back(to->x * (1. / 64.));
-    d->vertices.push_back(to->y * (1. / 64.));
-    d->codes.push_back(CURVE3);
-    d->codes.push_back(CURVE3);
+    if (d->codes) {
+        *(d->vertices++) = control->x / 64.;
+        *(d->vertices++) = control->y / 64.;
+        *(d->vertices++) = to->x / 64.;
+        *(d->vertices++) = to->y / 64.;
+        *(d->codes++) = CURVE3;
+        *(d->codes++) = CURVE3;
+    }
+    d->index += 2;
     return 0;
 }
 
@@ -132,15 +278,18 @@ ft_outline_cubic_to(
   FT_Vector const* c1, FT_Vector const* c2, FT_Vector const* to, void* user)
 {
     ft_outline_decomposer* d = reinterpret_cast<ft_outline_decomposer*>(user);
-    d->vertices.push_back(c1->x * (1. / 64.));
-    d->vertices.push_back(c1->y * (1. / 64.));
-    d->vertices.push_back(c2->x * (1. / 64.));
-    d->vertices.push_back(c2->y * (1. / 64.));
-    d->vertices.push_back(to->x * (1. / 64.));
-    d->vertices.push_back(to->y * (1. / 64.));
-    d->codes.push_back(CURVE4);
-    d->codes.push_back(CURVE4);
-    d->codes.push_back(CURVE4);
+    if (d->codes) {
+        *(d->vertices++) = c1->x / 64.;
+        *(d->vertices++) = c1->y / 64.;
+        *(d->vertices++) = c2->x / 64.;
+        *(d->vertices++) = c2->y / 64.;
+        *(d->vertices++) = to->x / 64.;
+        *(d->vertices++) = to->y / 64.;
+        *(d->codes++) = CURVE4;
+        *(d->codes++) = CURVE4;
+        *(d->codes++) = CURVE4;
+    }
+    d->index += 3;
     return 0;
 }
 
@@ -150,162 +299,174 @@ static FT_Outline_Funcs ft_outline_funcs = {
     ft_outline_conic_to,
     ft_outline_cubic_to};
 
-void
-FT2Font::get_path(std::vector<double> &vertices, std::vector<unsigned char> &codes)
+PyObject*
+FT2Font::get_path()
 {
     if (!face->glyph) {
-        throw std::runtime_error("No glyph loaded");
+        PyErr_SetString(PyExc_RuntimeError, "No glyph loaded");
+        return NULL;
     }
-    ft_outline_decomposer decomposer = {
-        vertices,
-        codes,
-    };
-    // We can make a close-enough estimate based on number of points and number of
-    // contours (which produce a MOVETO each), though it's slightly underestimating due
-    // to higher-order curves.
-    size_t estimated_points = static_cast<size_t>(face->glyph->outline.n_contours) +
-                              static_cast<size_t>(face->glyph->outline.n_points);
-    vertices.reserve(2 * estimated_points);
-    codes.reserve(estimated_points);
-    if (FT_Error error = FT_Outline_Decompose(
-            &face->glyph->outline, &ft_outline_funcs, &decomposer)) {
-        throw std::runtime_error("FT_Outline_Decompose failed with error " +
-                                 std::to_string(error));
+    ft_outline_decomposer decomposer = {};
+    if (FT_Error error =
+        FT_Outline_Decompose(
+          &face->glyph->outline, &ft_outline_funcs, &decomposer)) {
+        PyErr_Format(PyExc_RuntimeError,
+                     "FT_Outline_Decompose failed with error 0x%x", error);
+        return NULL;
     }
-    if (vertices.empty()) {  // Don't append CLOSEPOLY to null glyphs.
-        return;
+    if (!decomposer.index) {  // Don't append CLOSEPOLY to null glyphs.
+      npy_intp vertices_dims[2] = { 0, 2 };
+      numpy::array_view<double, 2> vertices(vertices_dims);
+      npy_intp codes_dims[1] = { 0 };
+      numpy::array_view<unsigned char, 1> codes(codes_dims);
+      return Py_BuildValue("NN", vertices.pyobj(), codes.pyobj());
     }
-    vertices.push_back(0);
-    vertices.push_back(0);
-    codes.push_back(CLOSEPOLY);
+    npy_intp vertices_dims[2] = { decomposer.index + 1, 2 };
+    numpy::array_view<double, 2> vertices(vertices_dims);
+    npy_intp codes_dims[1] = { decomposer.index + 1 };
+    numpy::array_view<unsigned char, 1> codes(codes_dims);
+    decomposer.index = 0;
+    decomposer.vertices = vertices.data();
+    decomposer.codes = codes.data();
+    if (FT_Error error =
+        FT_Outline_Decompose(
+          &face->glyph->outline, &ft_outline_funcs, &decomposer)) {
+        PyErr_Format(PyExc_RuntimeError,
+                     "FT_Outline_Decompose failed with error 0x%x", error);
+        return NULL;
+    }
+    *(decomposer.vertices++) = 0;
+    *(decomposer.vertices++) = 0;
+    *(decomposer.codes++) = CLOSEPOLY;
+    return Py_BuildValue("NN", vertices.pyobj(), codes.pyobj());
 }
 
-FT2Font::FT2Font(std::vector<FT2Font *> &fallback_list, bool warn_if_used)
-    : warn_if_used(warn_if_used), image({1, 1}), face(nullptr),
-      char_size(0), char_dpi(0), glyph_matrix{0x10000, 0, 0, 0x10000}, glyph_delta{0, 0},
-      charmap_generation(0),
-      fallbacks(fallback_list),
-      // set default kerning factor to 0, i.e., no kerning manipulation
-      kerning_factor(0)
+FT2Font::FT2Font(FT_Open_Args &open_args,
+                 long hinting_factor_,
+                 std::vector<FT2Font *> &fallback_list)
+    : image(), face(NULL)
 {
     clear();
+
+    FT_Error error = FT_Open_Face(_ft2Library, &open_args, 0, &face);
+    if (error) {
+        throw_ft_error("Can not load face", error);
+    }
+
+    // set default kerning factor to 0, i.e., no kerning manipulation
+    kerning_factor = 0;
+
+    // set a default fontsize 12 pt at 72dpi
+    hinting_factor = hinting_factor_;
+
+    error = FT_Set_Char_Size(face, 12 * 64, 0, 72 * (unsigned int)hinting_factor, 72);
+    if (error) {
+        FT_Done_Face(face);
+        throw_ft_error("Could not set the fontsize", error);
+    }
+
+    if (open_args.stream != NULL) {
+        face->face_flags |= FT_FACE_FLAG_EXTERNAL_STREAM;
+    }
+
+    FT_Matrix transform = { 65536 / hinting_factor, 0, 0, 65536 };
+    FT_Set_Transform(face, &transform, 0);
+
+    // Set fallbacks
+    std::copy(fallback_list.begin(), fallback_list.end(), std::back_inserter(fallbacks));
 }
 
 FT2Font::~FT2Font()
 {
-    close();
-}
-
-void FT2Font::open(FT_Library ft2Library, FT_Open_Args &open_args, FT_Long face_index)
-{
-    FT_CHECK(FT_Open_Face, ft2Library, &open_args, face_index, &face);
-    if (open_args.stream != nullptr) {
-        face->face_flags |= FT_FACE_FLAG_EXTERNAL_STREAM;
+    for (size_t i = 0; i < glyphs.size(); i++) {
+        FT_Done_Glyph(glyphs[i]);
     }
-
-    // This allows us to get back to our data if we need it, though it makes a pointer
-    // loop, so don't set a free-function for it.
-    face->generic.data = this;
-    face->generic.finalizer = nullptr;
-}
-
-void FT2Font::close()
-{
-    // This should be idempotent, in case a user manually calls close before the
-    // destructor does. Note for example, that PyFT2Font _does_ call this before the
-    // base destructor to ensure internal pointers are cleared early enough.
-
-    for (auto & glyph : glyphs) {
-        FT_Done_Glyph(glyph);
-    }
-    glyphs.clear();
-    glyph_cache.clear();
-    layout_cache.clear();
 
     if (face) {
         FT_Done_Face(face);
-        face = nullptr;
     }
 }
 
 void FT2Font::clear()
 {
-    pen.x = pen.y = 0;
-    bbox.xMin = bbox.yMin = bbox.xMax = bbox.yMax = 0;
-    advance = 0;
+    pen.x = 0;
+    pen.y = 0;
 
-    for (auto & glyph : glyphs) {
-        FT_Done_Glyph(glyph);
+    for (size_t i = 0; i < glyphs.size(); i++) {
+        FT_Done_Glyph(glyphs[i]);
     }
 
     glyphs.clear();
+    glyph_to_font.clear();
     char_to_font.clear();
 
-    for (auto & fallback : fallbacks) {
-        fallback->clear();
+    for (size_t i = 0; i < fallbacks.size(); i++) {
+        fallbacks[i]->clear();
     }
 }
 
 void FT2Font::set_size(double ptsize, double dpi)
 {
-    char_size = (FT_F26Dot6)(ptsize * 64);
-    char_dpi = (FT_UInt)dpi;
-    FT_CHECK(FT_Set_Char_Size, face, char_size, 0, char_dpi, char_dpi);
-    glyph_matrix = { 65536, 0, 0, 65536 };
-    glyph_delta = { 0, 0 };
-    FT_Set_Transform(face, &glyph_matrix, nullptr);
-
-    for (auto & fallback : fallbacks) {
-        fallback->set_size(ptsize, dpi);
+    FT_Error error = FT_Set_Char_Size(
+        face, (FT_F26Dot6)(ptsize * 64), 0, (FT_UInt)(dpi * hinting_factor), (FT_UInt)dpi);
+    if (error) {
+        throw_ft_error("Could not set the fontsize", error);
     }
-}
+    FT_Matrix transform = { 65536 / hinting_factor, 0, 0, 65536 };
+    FT_Set_Transform(face, &transform, 0);
 
-void FT2Font::_set_transform(
-    std::array<std::array<FT_Fixed, 2>, 2> matrix, std::array<FT_Fixed, 2> delta)
-{
-    glyph_matrix = {matrix[0][0], matrix[0][1], matrix[1][0], matrix[1][1]};
-    glyph_delta = {delta[0], delta[1]};
-    FT_Set_Transform(face, &glyph_matrix, &glyph_delta);
-    for (auto & fallback : fallbacks) {
-        fallback->_set_transform(matrix, delta);
+    for (size_t i = 0; i < fallbacks.size(); i++) {
+        fallbacks[i]->set_size(ptsize, dpi);
     }
 }
 
 void FT2Font::set_charmap(int i)
 {
-    if (i < 0 || i >= face->num_charmaps) {
+    if (i >= face->num_charmaps) {
         throw std::runtime_error("i exceeds the available number of char maps");
     }
-    FT_CHECK(FT_Set_Charmap, face, face->charmaps[i]);
-    charmap_generation++;
+    FT_CharMap charmap = face->charmaps[i];
+    if (FT_Error error = FT_Set_Charmap(face, charmap)) {
+        throw_ft_error("Could not set the charmap", error);
+    }
 }
 
 void FT2Font::select_charmap(unsigned long i)
 {
-    FT_CHECK(FT_Select_Charmap, face, (FT_Encoding)i);
-    charmap_generation++;
-}
-
-std::vector<FT2Font::FaceState> FT2Font::shaping_state() const
-{
-    // Shaping reads the fallback faces too, so their state is part of the key.
-    std::vector<FaceState> state{{char_size, char_dpi, charmap_generation}};
-    for (auto const& fallback : fallbacks) {
-        auto const& nested = fallback->shaping_state();
-        state.insert(state.end(), nested.begin(), nested.end());
+    if (FT_Error error = FT_Select_Charmap(face, (FT_Encoding)i)) {
+        throw_ft_error("Could not set the charmap", error);
     }
-    return state;
 }
 
-int FT2Font::get_kerning(FT_UInt left, FT_UInt right, FT_Kerning_Mode mode)
+int FT2Font::get_kerning(FT_UInt left, FT_UInt right, FT_UInt mode, bool fallback = false)
+{
+    if (fallback && glyph_to_font.find(left) != glyph_to_font.end() &&
+        glyph_to_font.find(right) != glyph_to_font.end()) {
+        FT2Font *left_ft_object = glyph_to_font[left];
+        FT2Font *right_ft_object = glyph_to_font[right];
+        if (left_ft_object != right_ft_object) {
+            // we do not know how to do kerning between different fonts
+            return 0;
+        }
+        // if left_ft_object is the same as right_ft_object,
+        // do the exact same thing which set_text does.
+        return right_ft_object->get_kerning(left, right, mode, false);
+    }
+    else
+    {
+        FT_Vector delta;
+        return get_kerning(left, right, mode, delta);
+    }
+}
+
+int FT2Font::get_kerning(FT_UInt left, FT_UInt right, FT_UInt mode, FT_Vector &delta)
 {
     if (!FT_HAS_KERNING(face)) {
         return 0;
     }
 
-    FT_Vector delta;
     if (!FT_Get_Kerning(face, left, right, mode, &delta)) {
-        return (int)(delta.x) / (1 << kerning_factor);
+        return (int)(delta.x) / (hinting_factor << kerning_factor);
     } else {
         return 0;
     }
@@ -314,226 +475,83 @@ int FT2Font::get_kerning(FT_UInt left, FT_UInt right, FT_Kerning_Mode mode)
 void FT2Font::set_kerning_factor(int factor)
 {
     kerning_factor = factor;
-    for (auto & fallback : fallbacks) {
-        fallback->set_kerning_factor(factor);
+    for (size_t i = 0; i < fallbacks.size(); i++) {
+        fallbacks[i]->set_kerning_factor(factor);
     }
-}
-
-std::vector<raqm_glyph_t> FT2Font::layout(
-    std::u32string_view text, FT_Int32 flags,
-    std::optional<std::vector<std::string>> features, LanguageType languages,
-    std::set<FT_String*>& glyph_seen_fonts)
-{
-    clear();
-
-    auto const& key = LayoutCacheKey{
-        std::u32string{text}, flags, features, languages, shaping_state(),
-        glyph_matrix.xx, glyph_matrix.xy, glyph_matrix.yx, glyph_matrix.yy};
-    if (auto const& cached = layout_cache.find(key); cached != layout_cache.end()) {
-        auto const& entry = cached->second;
-        glyph_seen_fonts.insert(entry.seen_fonts.begin(), entry.seen_fonts.end());
-        return entry.glyphs;
-    }
-    // Kept apart from the caller's set so that it can be replayed from the cache.
-    std::set<FT_String *> seen_fonts;
-
-    auto rq = raqm_create();
-    if (!rq) {
-        throw std::runtime_error("failed to compute text layout");
-    }
-    [[maybe_unused]] auto const& rq_cleanup =
-        std::unique_ptr<std::remove_pointer_t<raqm_t>, decltype(&raqm_destroy)>(
-            rq, raqm_destroy);
-
-    if (!raqm_set_text(rq, reinterpret_cast<const uint32_t *>(text.data()),
-                       text.size()))
-    {
-        throw std::runtime_error("failed to set text for layout");
-    }
-    if (!raqm_set_freetype_face(rq, face)) {
-        throw std::runtime_error("failed to set text face for layout");
-    }
-    if (!raqm_set_freetype_load_flags(rq, flags)) {
-        throw std::runtime_error("failed to set text flags for layout");
-    }
-    if (features) {
-        for (auto const& feature : *features) {
-            if (!raqm_add_font_feature(rq, feature.c_str(), feature.size())) {
-                throw std::runtime_error(mpl::format(
-                    "failed to set font feature {}", feature));
-            }
-        }
-    }
-    if (languages) {
-        for (auto & [lang_str, start, end] : *languages) {
-            if (!raqm_set_language(rq, lang_str.c_str(), start, end - start)) {
-                throw std::runtime_error(mpl::format(
-                    "failed to set language between {} and {} characters "
-                    "to {!r} for layout", start, end, lang_str));
-            }
-        }
-    }
-    if (!raqm_layout(rq)) {
-        throw std::runtime_error("failed to layout text");
-    }
-
-    std::vector<std::pair<size_t, const FT_Face&>> face_substitutions;
-    seen_fonts.insert(face->family_name);
-
-    // Attempt to use fallback fonts if necessary.
-    for (auto const& fallback : fallbacks) {
-        size_t num_glyphs = 0;
-        auto const& rq_glyphs = raqm_get_glyphs(rq, &num_glyphs);
-        bool new_fallback_used = false;
-
-        // Sort clusters (n.b. std::map is ordered), as RTL text will be returned in
-        // display, not source, order.
-        std::map<decltype(raqm_glyph_t::cluster), bool> cluster_missing;
-        for (size_t i = 0; i < num_glyphs; i++) {
-            auto const& rglyph = rq_glyphs[i];
-
-            // Sometimes multiple glyphs are necessary for a single cluster; if any are
-            // not found, we want to "poison" the whole set and keep them missing.
-            cluster_missing[rglyph.cluster] |= (rglyph.index == 0);
-        }
-
-        for (auto it = cluster_missing.cbegin(); it != cluster_missing.cend(); ) {
-            auto [cluster, missing] = *it;
-            ++it;  // Early change so we can access the next cluster below.
-            if (missing) {
-                auto next = (it != cluster_missing.cend()) ? it->first : text.size();
-                for (auto i = cluster; i < next; i++) {
-                    face_substitutions.emplace_back(i, fallback->face);
-                }
-                new_fallback_used = true;
-            }
-        }
-
-        if (!new_fallback_used) {
-            // If we never used a fallback, then we're good to go with the existing
-            // layout we have already made.
-            break;
-        }
-
-        // If a fallback was used, then re-attempt the layout with the new fonts.
-        if (!fallback->warn_if_used) {
-            seen_fonts.insert(fallback->face->family_name);
-        }
-
-        raqm_clear_contents(rq);
-        if (!raqm_set_text(rq,
-                           reinterpret_cast<const uint32_t *>(text.data()),
-                           text.size()))
-        {
-            throw std::runtime_error("failed to set text for layout");
-        }
-        if (!raqm_set_freetype_face(rq, face)) {
-            throw std::runtime_error("failed to set text face for layout");
-        }
-        for (auto [cluster, fallback] : face_substitutions) {
-            raqm_set_freetype_face_range(rq, fallback, cluster, 1);
-        }
-        if (!raqm_set_freetype_load_flags(rq, flags)) {
-            throw std::runtime_error("failed to set text flags for layout");
-        }
-        if (features) {
-            for (auto const& feature : *features) {
-                if (!raqm_add_font_feature(rq, feature.c_str(), feature.size())) {
-                    throw std::runtime_error(mpl::format(
-                        "failed to set font feature {}", feature));
-                }
-            }
-        }
-        if (languages) {
-            for (auto & [lang_str, start, end] : *languages) {
-                if (!raqm_set_language(rq, lang_str.c_str(), start, end - start)) {
-                    throw std::runtime_error(mpl::format(
-                        "failed to set language between {} and {} characters "
-                        "to {!r} for layout", start, end, lang_str));
-                }
-            }
-        }
-        if (!raqm_layout(rq)) {
-            throw std::runtime_error("failed to layout text");
-        }
-    }
-
-    size_t num_glyphs = 0;
-    auto const& rq_glyphs = raqm_get_glyphs(rq, &num_glyphs);
-
-    if (layout_cache.size() >= layout_cache_max) {
-        layout_cache.clear();
-    }
-    auto const& entry = layout_cache.insert_or_assign(
-        key,
-        LayoutCacheEntry{
-            std::vector<raqm_glyph_t>(rq_glyphs, rq_glyphs + num_glyphs),
-            std::move(seen_fonts)}).first->second;
-    glyph_seen_fonts.insert(entry.seen_fonts.begin(), entry.seen_fonts.end());
-    return entry.glyphs;
 }
 
 void FT2Font::set_text(
-    std::u32string_view text, double angle, FT_Int32 flags,
-    std::optional<std::vector<std::string>> features, LanguageType languages,
-    std::vector<double> &xys)
+    size_t N, uint32_t *codepoints, double angle, FT_Int32 flags, std::vector<double> &xys)
 {
     FT_Matrix matrix; /* transformation matrix */
 
-    angle = angle * (2 * M_PI / 360.0);
+    angle = angle / 360.0 * 2 * M_PI;
 
     // this computes width and height in subpixels so we have to multiply by 64
-    double cosangle = cos(angle) * 0x10000L;
-    double sinangle = sin(angle) * 0x10000L;
+    matrix.xx = (FT_Fixed)(cos(angle) * 0x10000L);
+    matrix.xy = (FT_Fixed)(-sin(angle) * 0x10000L);
+    matrix.yx = (FT_Fixed)(sin(angle) * 0x10000L);
+    matrix.yy = (FT_Fixed)(cos(angle) * 0x10000L);
 
-    matrix.xx = (FT_Fixed)cosangle;
-    matrix.xy = (FT_Fixed)-sinangle;
-    matrix.yx = (FT_Fixed)sinangle;
-    matrix.yy = (FT_Fixed)cosangle;
-
-    std::set<FT_String*> glyph_seen_fonts;
-    auto rq_glyphs = layout(text, flags, features, languages, glyph_seen_fonts);
+    clear();
 
     bbox.xMin = bbox.yMin = 32000;
     bbox.xMax = bbox.yMax = -32000;
 
-    for (auto const& rglyph : rq_glyphs) {
-        // Warn for missing glyphs.
-        if (rglyph.index == 0) {
-            ft_glyph_warn(text[rglyph.cluster], glyph_seen_fonts);
-            continue;
+    FT_UInt previous = 0;
+    FT2Font *previous_ft_object = NULL;
+
+    for (size_t n = 0; n < N; n++) {
+        FT_UInt glyph_index = 0;
+        FT_BBox glyph_bbox;
+        FT_Pos last_advance;
+
+        FT_Error charcode_error, glyph_error;
+        FT2Font *ft_object_with_glyph = this;
+        bool was_found = load_char_with_fallback(ft_object_with_glyph, glyph_index, glyphs,
+                                                 char_to_font, glyph_to_font, codepoints[n], flags,
+                                                 charcode_error, glyph_error, false);
+        if (!was_found) {
+            ft_glyph_warn((FT_ULong)codepoints[n]);
+
+            // render missing glyph tofu
+            // come back to top-most font
+            ft_object_with_glyph = this;
+            char_to_font[codepoints[n]] = ft_object_with_glyph;
+            glyph_to_font[glyph_index] = ft_object_with_glyph;
+            ft_object_with_glyph->load_glyph(glyph_index, flags, ft_object_with_glyph, false);
         }
-        FT2Font *wrapped_font = static_cast<FT2Font *>(rglyph.ftface->generic.data);
-        if (wrapped_font->warn_if_used) {
-            ft_glyph_warn(text[rglyph.cluster], glyph_seen_fonts);
+
+        // retrieve kerning distance and move pen position
+        if ((ft_object_with_glyph == previous_ft_object) &&  // if both fonts are the same
+            ft_object_with_glyph->has_kerning() &&           // if the font knows how to kern
+            previous && glyph_index                          // and we really have 2 glyphs
+            ) {
+            FT_Vector delta;
+            pen.x += ft_object_with_glyph->get_kerning(previous, glyph_index, FT_KERNING_DEFAULT, delta);
         }
 
         // extract glyph image and store it in our table
-        GlyphPtr thisGlyph;
-        FT_Fixed linear_hori_advance = 0;  // Unused.
-        wrapped_font->load_glyph_copy(rglyph.index, flags, thisGlyph, linear_hori_advance);
+        FT_Glyph &thisGlyph = glyphs[glyphs.size() - 1];
 
-        pen.x += rglyph.x_offset;
-        pen.y += rglyph.y_offset;
-
-        FT_Glyph_Transform(thisGlyph.get(), nullptr, &pen);
-        FT_Glyph_Transform(thisGlyph.get(), &matrix, nullptr);
+        last_advance = ft_object_with_glyph->get_face()->glyph->advance.x;
+        FT_Glyph_Transform(thisGlyph, 0, &pen);
+        FT_Glyph_Transform(thisGlyph, &matrix, 0);
         xys.push_back(pen.x);
         xys.push_back(pen.y);
 
-        FT_BBox glyph_bbox;
-        FT_Glyph_Get_CBox(thisGlyph.get(), FT_GLYPH_BBOX_SUBPIXELS, &glyph_bbox);
+        FT_Glyph_Get_CBox(thisGlyph, FT_GLYPH_BBOX_SUBPIXELS, &glyph_bbox);
 
         bbox.xMin = std::min(bbox.xMin, glyph_bbox.xMin);
         bbox.xMax = std::max(bbox.xMax, glyph_bbox.xMax);
         bbox.yMin = std::min(bbox.yMin, glyph_bbox.yMin);
         bbox.yMax = std::max(bbox.yMax, glyph_bbox.yMax);
 
-        pen.x += rglyph.x_advance - rglyph.x_offset;
-        pen.y += rglyph.y_advance - rglyph.y_offset;
+        pen.x += last_advance;
 
-        glyphs.push_back(thisGlyph.get());
-        thisGlyph.release();  // `glyphs` owns it now.
+        previous = glyph_index;
+        previous_ft_object = ft_object_with_glyph;
+
     }
 
     FT_Vector_Transform(&pen, &matrix);
@@ -549,47 +567,38 @@ void FT2Font::load_char(long charcode, FT_Int32 flags, FT2Font *&ft_object, bool
     // if this is parent FT2Font, cache will be filled in 2 ways:
     // 1. set_text was previously called
     // 2. set_text was not called and fallback was enabled
-    std::set <FT_String *> glyph_seen_fonts;
     if (fallback && char_to_font.find(charcode) != char_to_font.end()) {
         ft_object = char_to_font[charcode];
         // since it will be assigned to ft_object anyway
-        FT2Font *throwaway = nullptr;
+        FT2Font *throwaway = NULL;
         ft_object->load_char(charcode, flags, throwaway, false);
     } else if (fallback) {
         FT_UInt final_glyph_index;
-        FT_Error charcode_error = FT_Err_Ok, glyph_error = FT_Err_Ok;
+        FT_Error charcode_error, glyph_error;
         FT2Font *ft_object_with_glyph = this;
-        bool was_found = load_char_with_fallback(ft_object_with_glyph, final_glyph_index,
-                                                 glyphs, char_to_font,
-                                                 charcode, flags, charcode_error, glyph_error,
-                                                 glyph_seen_fonts);
+        bool was_found = load_char_with_fallback(ft_object_with_glyph, final_glyph_index, glyphs, char_to_font,
+                                glyph_to_font, charcode, flags, charcode_error, glyph_error, true);
         if (!was_found) {
-            ft_glyph_warn(charcode, glyph_seen_fonts);
+            ft_glyph_warn(charcode);
             if (charcode_error) {
-                THROW_FT_ERROR("charcode loading", charcode_error);
-            } else if (glyph_error) {
-                THROW_FT_ERROR("charcode loading", glyph_error);
-            } else {
-                throw std::runtime_error{
-                    "charcode loading (ft2font.cpp line " + std::to_string(__LINE__) +
-                    ") failed to find glyph to load"
-                };
+                throw_ft_error("Could not load charcode", charcode_error);
             }
-        } else if (ft_object_with_glyph->warn_if_used) {
-            ft_glyph_warn(charcode, glyph_seen_fonts);
+            else if (glyph_error) {
+                throw_ft_error("Could not load charcode", glyph_error);
+            }
         }
         ft_object = ft_object_with_glyph;
     } else {
-        //no fallback case
         ft_object = this;
-        FT_UInt glyph_index = FT_Get_Char_Index(face, (FT_ULong) charcode);
-        if (!glyph_index){
-            glyph_seen_fonts.insert((face != nullptr)?face->family_name: nullptr);
-            ft_glyph_warn((FT_ULong)charcode, glyph_seen_fonts);
+        FT_UInt glyph_index = ft_get_char_index_or_warn(face, (FT_ULong)charcode);
+
+        if (FT_Error error = FT_Load_Glyph(face, glyph_index, flags)) {
+            throw_ft_error("Could not load charcode", error);
         }
-        FT_CHECK(FT_Load_Glyph, face, glyph_index, flags);
         FT_Glyph thisGlyph;
-        FT_CHECK(FT_Get_Glyph, face->glyph, &thisGlyph);
+        if (FT_Error error = FT_Get_Glyph(face->glyph, &thisGlyph)) {
+            throw_ft_error("Could not get glyph", error);
+        }
         glyphs.push_back(thisGlyph);
     }
 }
@@ -623,24 +632,21 @@ bool FT2Font::load_char_with_fallback(FT2Font *&ft_object_with_glyph,
                                       FT_UInt &final_glyph_index,
                                       std::vector<FT_Glyph> &parent_glyphs,
                                       std::unordered_map<long, FT2Font *> &parent_char_to_font,
+                                      std::unordered_map<FT_UInt, FT2Font *> &parent_glyph_to_font,
                                       long charcode,
                                       FT_Int32 flags,
                                       FT_Error &charcode_error,
                                       FT_Error &glyph_error,
-                                      std::set<FT_String*> &glyph_seen_fonts)
+                                      bool override = false)
 {
-    charcode_error = FT_Err_Ok;
-    glyph_error = FT_Err_Ok;
     FT_UInt glyph_index = FT_Get_Char_Index(face, charcode);
-    if (!warn_if_used) {
-        glyph_seen_fonts.insert(face->family_name);
-    }
 
-    if (glyph_index) {
+    if (glyph_index || override) {
         charcode_error = FT_Load_Glyph(face, glyph_index, flags);
         if (charcode_error) {
             return false;
         }
+
         FT_Glyph thisGlyph;
         glyph_error = FT_Get_Glyph(face->glyph, &thisGlyph);
         if (glyph_error) {
@@ -653,16 +659,17 @@ bool FT2Font::load_char_with_fallback(FT2Font *&ft_object_with_glyph,
         // need to store this for anytime a character is loaded from a parent
         // FT2Font object or to generate a mapping of individual characters to fonts
         ft_object_with_glyph = this;
+        parent_glyph_to_font[final_glyph_index] = this;
         parent_char_to_font[charcode] = this;
         parent_glyphs.push_back(thisGlyph);
         return true;
     }
+
     else {
-        for (auto & fallback : fallbacks) {
-            bool was_found = fallback->load_char_with_fallback(
-                ft_object_with_glyph, final_glyph_index, parent_glyphs,
-                parent_char_to_font, charcode, flags,
-                charcode_error, glyph_error, glyph_seen_fonts);
+        for (size_t i = 0; i < fallbacks.size(); ++i) {
+            bool was_found = fallbacks[i]->load_char_with_fallback(
+                ft_object_with_glyph, final_glyph_index, parent_glyphs, parent_char_to_font,
+                parent_glyph_to_font, charcode, flags, charcode_error, glyph_error, override);
             if (was_found) {
                 return true;
             }
@@ -671,112 +678,36 @@ bool FT2Font::load_char_with_fallback(FT2Font *&ft_object_with_glyph,
     }
 }
 
+void FT2Font::load_glyph(FT_UInt glyph_index,
+                         FT_Int32 flags,
+                         FT2Font *&ft_object,
+                         bool fallback = false)
+{
+    // cache is only for parent FT2Font
+    if (fallback && glyph_to_font.find(glyph_index) != glyph_to_font.end()) {
+        ft_object = glyph_to_font[glyph_index];
+    } else {
+        ft_object = this;
+    }
+
+    ft_object->load_glyph(glyph_index, flags);
+}
+
 void FT2Font::load_glyph(FT_UInt glyph_index, FT_Int32 flags)
 {
-    FT_CHECK(FT_Load_Glyph, face, glyph_index, flags);
-    FT_Glyph glyph = nullptr;
-    FT_CHECK(FT_Get_Glyph, face->glyph, &glyph);
-    GlyphPtr owned{glyph};
-    glyphs.push_back(owned.get());
-    owned.release();  // `glyphs` owns it now.
-}
-
-FT2Font::CachedGlyph const *FT2Font::cache_glyph(FT_UInt glyph_index, FT_Int32 flags)
-{
-    // FreeType hints before transforming, so an outline loaded under a given
-    // matrix can be reused at every position, translating it when rasterizing.
-    auto const& key = GlyphCacheKey{
-        glyph_index, flags, char_size, char_dpi,
-        glyph_matrix.xx, glyph_matrix.xy, glyph_matrix.yx, glyph_matrix.yy};
-    if (auto const& cached = glyph_cache.find(key); cached != glyph_cache.end()) {
-        return &cached->second;
+    if (FT_Error error = FT_Load_Glyph(face, glyph_index, flags)) {
+        throw_ft_error("Could not load glyph", error);
     }
-
-    // Load without the translation, so the outline sits at the origin.  The
-    // face transform is restored either way, as other methods load through it.
-    FT_Set_Transform(face, &glyph_matrix, nullptr);
-    auto const& load_error = FT_Load_Glyph(face, glyph_index, flags);
-    if (load_error) {
-        FT_Set_Transform(face, &glyph_matrix, &glyph_delta);
-        THROW_FT_ERROR("FT_Load_Glyph", load_error);
+    FT_Glyph thisGlyph;
+    if (FT_Error error = FT_Get_Glyph(face->glyph, &thisGlyph)) {
+        throw_ft_error("Could not get glyph", error);
     }
-    if (face->glyph->format != FT_GLYPH_FORMAT_OUTLINE) {
-        // Only outlines can be repositioned after loading.  A null glyph
-        // records that, and the caller loads these itself.
-        auto const linear_hori_advance = face->glyph->linearHoriAdvance;
-        FT_Set_Transform(face, &glyph_matrix, &glyph_delta);
-        if (glyph_cache.size() >= glyph_cache_max) {
-            glyph_cache.clear();
-        }
-        return &(glyph_cache[key] = CachedGlyph{nullptr, linear_hori_advance});
-    }
-    FT_Glyph glyph = nullptr;
-    auto const& glyph_error = FT_Get_Glyph(face->glyph, &glyph);
-    // Copied out of the glyph slot, which the next load overwrites.
-    auto const linear_hori_advance = face->glyph->linearHoriAdvance;
-    FT_Set_Transform(face, &glyph_matrix, &glyph_delta);
-    if (glyph_error) {
-        THROW_FT_ERROR("FT_Get_Glyph", glyph_error);
-    }
-    GlyphPtr owned{glyph};
-
-    if (glyph_cache.size() >= glyph_cache_max) {
-        glyph_cache.clear();
-    }
-    return &(glyph_cache[key] = CachedGlyph{std::move(owned), linear_hori_advance});
-}
-
-void FT2Font::load_glyph_copy(
-    FT_UInt glyph_index, FT_Int32 flags, GlyphPtr &glyph, FT_Fixed &linear_hori_advance)
-{
-    glyph.reset();
-    linear_hori_advance = 0;
-    auto const& cached = cache_glyph(glyph_index, flags);
-    FT_Glyph copy = nullptr;
-    if (cached->glyph) {
-        FT_CHECK(FT_Glyph_Copy, cached->glyph.get(), &copy);
-    } else {  // Not an outline, so load it the slow way.
-        FT_CHECK(FT_Load_Glyph, face, glyph_index, flags);
-        FT_CHECK(FT_Get_Glyph, face->glyph, &copy);
-    }
-    glyph.reset(copy);
-    if (cached->glyph && (glyph_delta.x || glyph_delta.y)) {
-        FT_CHECK(FT_Glyph_Transform, copy, nullptr, &glyph_delta);
-    }
-    linear_hori_advance = cached->linear_hori_advance;
-}
-
-void FT2Font::load_glyph_cached(
-    FT_UInt glyph_index, FT_Int32 flags, FT_Fixed &linear_hori_advance)
-{
-    GlyphPtr glyph;
-    load_glyph_copy(glyph_index, flags, glyph, linear_hori_advance);
-    glyphs.push_back(glyph.get());
-    glyph.release();  // `glyphs` owns it now.
-}
-
-FT2Font::GlyphPtr FT2Font::render_glyph(
-    FT_UInt glyph_index, FT_Int32 flags, FT_Render_Mode render_mode)
-{
-    auto const& cached = cache_glyph(glyph_index, flags);
-    if (!cached->glyph) {  // Not an outline, so load and rasterize it directly.
-        FT_CHECK(FT_Load_Glyph, face, glyph_index, flags);
-        FT_CHECK(FT_Render_Glyph, face->glyph, render_mode);
-        FT_Glyph glyph = nullptr;
-        FT_CHECK(FT_Get_Glyph, face->glyph, &glyph);
-        return GlyphPtr{glyph};
-    }
-
-    // With `destroy` false this translates the cached outline, rasterizes it,
-    // and translates it back.
-    FT_Glyph glyph = cached->glyph.get();
-    FT_CHECK(FT_Glyph_To_Bitmap, &glyph, render_mode, &glyph_delta, false);
-    return GlyphPtr{glyph};
+    glyphs.push_back(thisGlyph);
 }
 
 FT_UInt FT2Font::get_char_index(FT_ULong charcode, bool fallback = false)
 {
-    FT2Font *ft_object = nullptr;
+    FT2Font *ft_object = NULL;
     if (fallback && char_to_font.find(charcode) != char_to_font.end()) {
         // fallback denotes whether we want to search fallback list.
         // should call set_text/load_char_with_fallback to parent FT2Font before
@@ -787,12 +718,19 @@ FT_UInt FT2Font::get_char_index(FT_ULong charcode, bool fallback = false)
         ft_object = this;
     }
 
-    return FT_Get_Char_Index(ft_object->get_face(), charcode);
+    // historically, get_char_index never raises a warning
+    return ft_get_char_index_or_warn(ft_object->get_face(), charcode, false);
 }
 
-std::tuple<long, long> FT2Font::get_width_height()
+void FT2Font::get_cbox(FT_BBox &bbox)
 {
-    return {advance, bbox.yMax - bbox.yMin};
+    FT_Glyph_Get_CBox(glyphs.back(), ft_glyph_bbox_subpixels, &bbox);
+}
+
+void FT2Font::get_width_height(long *width, long *height)
+{
+    *width = advance;
+    *height = bbox.yMax - bbox.yMin;
 }
 
 long FT2Font::get_descent()
@@ -800,9 +738,10 @@ long FT2Font::get_descent()
     return -bbox.yMin;
 }
 
-std::tuple<long, long> FT2Font::get_bitmap_offset()
+void FT2Font::get_bitmap_offset(long *x, long *y)
 {
-    return {bbox.xMin, 0};
+    *x = bbox.xMin;
+    *y = 0;
 }
 
 void FT2Font::draw_glyphs_to_bitmap(bool antialiased)
@@ -810,27 +749,50 @@ void FT2Font::draw_glyphs_to_bitmap(bool antialiased)
     long width = (bbox.xMax - bbox.xMin) / 64 + 2;
     long height = (bbox.yMax - bbox.yMin) / 64 + 2;
 
-    image = py::array_t<uint8_t>{{height, width}};
-    std::memset(image.mutable_data(0), 0, image.nbytes());
+    image.resize(width, height);
 
-    for (auto & glyph: glyphs) {
-        FT_CHECK(
-            FT_Glyph_To_Bitmap,
-            &glyph, antialiased ? FT_RENDER_MODE_NORMAL : FT_RENDER_MODE_MONO, nullptr, 1);
-        FT_BitmapGlyph bitmap = (FT_BitmapGlyph)glyph;
+    for (size_t n = 0; n < glyphs.size(); n++) {
+        FT_Error error = FT_Glyph_To_Bitmap(
+            &glyphs[n], antialiased ? FT_RENDER_MODE_NORMAL : FT_RENDER_MODE_MONO, 0, 1);
+        if (error) {
+            throw_ft_error("Could not convert glyph to bitmap", error);
+        }
+
+        FT_BitmapGlyph bitmap = (FT_BitmapGlyph)glyphs[n];
         // now, draw to our target surface (convert position)
 
         // bitmap left and top in pixel, string bbox in subpixel
-        FT_Int x = (FT_Int)(bitmap->left - (bbox.xMin * (1. / 64.)));
-        FT_Int y = (FT_Int)((bbox.yMax * (1. / 64.)) - bitmap->top + 1);
+        FT_Int x = (FT_Int)(bitmap->left - (bbox.xMin / 64.));
+        FT_Int y = (FT_Int)((bbox.yMax / 64.) - bitmap->top + 1);
 
-        draw_bitmap(image, &bitmap->bitmap, x, y);
+        image.draw_bitmap(&bitmap->bitmap, x, y);
     }
 }
 
-void FT2Font::draw_glyph_to_bitmap(
-    py::array_t<uint8_t, py::array::c_style> im,
-    int x, int y, size_t glyphInd, bool antialiased)
+void FT2Font::get_xys(bool antialiased, std::vector<double> &xys)
+{
+    for (size_t n = 0; n < glyphs.size(); n++) {
+
+        FT_Error error = FT_Glyph_To_Bitmap(
+            &glyphs[n], antialiased ? FT_RENDER_MODE_NORMAL : FT_RENDER_MODE_MONO, 0, 1);
+        if (error) {
+            throw_ft_error("Could not convert glyph to bitmap", error);
+        }
+
+        FT_BitmapGlyph bitmap = (FT_BitmapGlyph)glyphs[n];
+
+        // bitmap left and top in pixel, string bbox in subpixel
+        FT_Int x = (FT_Int)(bitmap->left - bbox.xMin / 64.);
+        FT_Int y = (FT_Int)(bbox.yMax / 64. - bitmap->top + 1);
+        // make sure the index is non-neg
+        x = x < 0 ? 0 : x;
+        y = y < 0 ? 0 : y;
+        xys.push_back(x);
+        xys.push_back(y);
+    }
+}
+
+void FT2Font::draw_glyph_to_bitmap(FT2Image &im, int x, int y, size_t glyphInd, bool antialiased)
 {
     FT_Vector sub_offset;
     sub_offset.x = 0; // int((xd - (double)x) * 64.0);
@@ -840,40 +802,38 @@ void FT2Font::draw_glyph_to_bitmap(
         throw std::runtime_error("glyph num is out of range");
     }
 
-    FT_CHECK(
-        FT_Glyph_To_Bitmap,
-        &glyphs[glyphInd],
-        antialiased ? FT_RENDER_MODE_NORMAL : FT_RENDER_MODE_MONO,
-        &sub_offset, // additional translation
-        1); // destroy image
+    FT_Error error = FT_Glyph_To_Bitmap(
+      &glyphs[glyphInd],
+      antialiased ? FT_RENDER_MODE_NORMAL : FT_RENDER_MODE_MONO,
+      &sub_offset, // additional translation
+      1 // destroy image
+      );
+    if (error) {
+        throw_ft_error("Could not convert glyph to bitmap", error);
+    }
+
     FT_BitmapGlyph bitmap = (FT_BitmapGlyph)glyphs[glyphInd];
 
-    draw_bitmap(im, &bitmap->bitmap, x + bitmap->left, y);
+    im.draw_bitmap(&bitmap->bitmap, x + bitmap->left, y);
 }
 
-std::string FT2Font::get_glyph_name(unsigned int glyph_number)
+void FT2Font::get_glyph_name(unsigned int glyph_number, char *buffer, bool fallback = false)
 {
-    std::string buffer;
-    buffer.resize(128);
-
+    if (fallback && glyph_to_font.find(glyph_number) != glyph_to_font.end()) {
+        // cache is only for parent FT2Font
+        FT2Font *ft_object = glyph_to_font[glyph_number];
+        ft_object->get_glyph_name(glyph_number, buffer, false);
+        return;
+    }
     if (!FT_HAS_GLYPH_NAMES(face)) {
         /* Note that this generated name must match the name that
            is generated by ttconv in ttfont_CharStrings_getname. */
-        auto len = snprintf(buffer.data(), buffer.size(), "uni%08x", glyph_number);
-        if (len >= 0) {
-            buffer.resize(len);
-        } else {
-            throw std::runtime_error("Failed to convert glyph to standard name");
-        }
+        PyOS_snprintf(buffer, 128, "uni%08x", glyph_number);
     } else {
-        FT_CHECK(FT_Get_Glyph_Name, face, glyph_number, buffer.data(), buffer.size());
-        auto len = buffer.find('\0');
-        if (len != buffer.npos) {
-            buffer.resize(len);
+        if (FT_Error error = FT_Get_Glyph_Name(face, glyph_number, buffer, 128)) {
+            throw_ft_error("Could not get glyph names", error);
         }
     }
-
-    return buffer;
 }
 
 long FT2Font::get_name_index(char *name)

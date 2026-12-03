@@ -33,7 +33,7 @@ full path::
 """
 
 from pathlib import Path
-from sphinx.util.docutils import SphinxDirective
+from docutils.parsers.rst import Directive
 from sphinx.domains import Domain
 from sphinx.util import logging
 
@@ -51,9 +51,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
 
 def setup(app):
+    RedirectFrom.app = app
     app.add_directive("redirect-from", RedirectFrom)
     app.add_domain(RedirectFromDomain)
-    app.connect("builder-inited", _clear_redirects)
     app.connect("build-finished", _generate_redirects)
 
     metadata = {'parallel_read_safe': True}
@@ -73,8 +73,8 @@ class RedirectFromDomain(Domain):
         """The mapping of the redirects."""
         return self.data.setdefault('redirects', {})
 
-    def clear_doc(self, docname):
-        self.redirects.pop(docname, None)
+    def clear_doc(self, docnames):
+        self.redirects.clear()
 
     def merge_domaindata(self, docnames, otherdata):
         for src, dst in otherdata['redirects'].items():
@@ -83,26 +83,22 @@ class RedirectFromDomain(Domain):
             elif self.redirects[src] != dst:
                 raise ValueError(
                     f"Inconsistent redirections from {src} to "
-                    f"{self.redirects[src]} and {otherdata['redirects'][src]}")
+                    F"{self.redirects[src]} and {otherdata.redirects[src]}")
 
 
-class RedirectFrom(SphinxDirective):
+class RedirectFrom(Directive):
     required_arguments = 1
 
     def run(self):
         redirected_doc, = self.arguments
-        domain = self.env.get_domain('redirect_from')
-        current_doc = self.env.path2doc(self.state.document.current_source)
-        redirected_reldoc, _ = self.env.relfn2path(redirected_doc, current_doc)
-        if (
-            redirected_reldoc in domain.redirects
-            and domain.redirects[redirected_reldoc] != current_doc
-        ):
+        env = self.app.env
+        domain = env.get_domain('redirect_from')
+        current_doc = env.path2doc(self.state.document.current_source)
+        redirected_reldoc, _ = env.relfn2path(redirected_doc, current_doc)
+        if redirected_reldoc in domain.redirects:
             raise ValueError(
                 f"{redirected_reldoc} is already noted as redirecting to "
-                f"{domain.redirects[redirected_reldoc]}\n"
-                f"Cannot also redirect it to {current_doc}"
-            )
+                f"{domain.redirects[redirected_reldoc]}")
         domain.redirects[redirected_reldoc] = current_doc
         return []
 
@@ -116,17 +112,10 @@ def _generate_redirects(app, exception):
         html = HTML_TEMPLATE.format(v=builder.get_relative_uri(k, v))
         if p.is_file():
             if p.read_text() != html:
-                logger.warning('A redirect-from directive is trying to '
-                               'create %s, but that file already exists '
-                               '(perhaps you need to run "make clean")', p)
+                logger.warning(f'A redirect-from directive is trying to '
+                               f'create {p}, but that file already exists '
+                               f'(perhaps you need to run "make clean")')
         else:
-            logger.info('making refresh html file: %s redirect to %s', k, v)
+            logger.info(f'making refresh html file: {k} redirect to {v}')
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(html, encoding='utf-8')
-
-
-def _clear_redirects(app):
-    domain = app.env.get_domain('redirect_from')
-    if domain.redirects:
-        logger.info('clearing cached redirects')
-        domain.redirects.clear()

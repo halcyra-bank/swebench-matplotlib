@@ -72,29 +72,6 @@ def test_triangulation_init():
         mtri.Triangulation(x, y, [[0, 1, -1]])
 
 
-def test_triangulation_set_mask():
-    x = [-1, 0, 1, 0]
-    y = [0, -1, 0, 1]
-    triangles = [[0, 1, 2], [2, 3, 0]]
-    triang = mtri.Triangulation(x, y, triangles)
-
-    # Check neighbors, which forces creation of C++ triangulation
-    assert_array_equal(triang.neighbors, [[-1, -1, 1], [-1, -1, 0]])
-
-    # Set mask
-    triang.set_mask([False, True])
-    assert_array_equal(triang.mask, [False, True])
-
-    # Reset mask
-    triang.set_mask(None)
-    assert triang.mask is None
-
-    msg = r"mask array must have same length as triangles array"
-    for mask in ([False, True, False], [False], [True], False, True):
-        with pytest.raises(ValueError, match=msg):
-            triang.set_mask(mask)
-
-
 def test_delaunay():
     # No duplicate points, regular grid.
     nx = 5
@@ -232,7 +209,7 @@ def test_delaunay_robust():
     triang = mtri.Triangulation(tri_points[1:, 0], tri_points[1:, 1])
 
 
-@image_comparison(['tripcolor1.png'], style='mpl20')
+@image_comparison(['tripcolor1.png'])
 def test_tripcolor():
     x = np.asarray([0, 0.5, 1, 0,   0.5, 1,   0, 0.5, 1, 0.75])
     y = np.asarray([0, 0,   0, 0.5, 0.5, 0.5, 1, 1,   1, 0.75])
@@ -280,8 +257,6 @@ def test_tripcolor_color():
     with pytest.raises(TypeError,
                        match="positional.*'c'.*keyword-only.*'facecolors'"):
         ax.tripcolor(x, y, C=[1, 2, 3, 4])
-    with pytest.raises(TypeError, match="Unexpected positional parameter"):
-        ax.tripcolor(x, y, [1, 2], 'unused_positional')
 
     # smoke test for valid color specifications (via C or facecolors)
     ax.tripcolor(x, y, [1, 2, 3, 4])  # edges
@@ -305,6 +280,9 @@ def test_tripcolor_warnings():
     y = [0, -1, 0, 1]
     c = [0.4, 0.5]
     fig, ax = plt.subplots()
+    # additional parameters
+    with pytest.warns(DeprecationWarning, match="Additional positional param"):
+        ax.tripcolor(x, y, c, 'unused_positional')
     # facecolors takes precedence over c
     with pytest.warns(UserWarning, match="Positional parameter c .*no effect"):
         ax.tripcolor(x, y, c, facecolors=c)
@@ -612,7 +590,7 @@ def test_triinterpcubic_cg_solver():
     # 1) A commonly used test involves a 2d Poisson matrix.
     def poisson_sparse_matrix(n, m):
         """
-        Return the sparse, (n*m, n*m) matrix in COO format resulting from the
+        Return the sparse, (n*m, n*m) matrix in coo format resulting from the
         discretisation of the 2-dimensional Poisson equation according to a
         finite difference numerical scheme on a uniform (n, m) grid.
         """
@@ -865,8 +843,7 @@ def test_triinterp_transformations():
             matest.assert_array_almost_equal(interpz, interp_z0[interp_key])
 
 
-@image_comparison(['tri_smooth_contouring.png'], remove_text=True,
-                  style='_classic_test', tol=0.072)
+@image_comparison(['tri_smooth_contouring.png'], remove_text=True, tol=0.072)
 def test_tri_smooth_contouring():
     # Image comparison based on example tricontour_smooth_user.
     n_angles = 20
@@ -905,8 +882,7 @@ def test_tri_smooth_contouring():
     plt.tricontour(tri_refi, z_test_refi, levels=levels, colors="black")
 
 
-@image_comparison(['tri_smooth_gradient.png'], remove_text=True, style='_classic_test',
-                  tol=0.092)
+@image_comparison(['tri_smooth_gradient.png'], remove_text=True, tol=0.092)
 def test_tri_smooth_gradient():
     # Image comparison based on example trigradient_demo.
 
@@ -1037,7 +1013,7 @@ def test_trirefine():
     x_verif, y_verif = np.meshgrid(x_verif, x_verif)
     x_verif = x_verif.ravel()
     y_verif = y_verif.ravel()
-    ind1d = np.isin(np.around(x_verif*(2.5+y_verif), 8),
+    ind1d = np.in1d(np.around(x_verif*(2.5+y_verif), 8),
                     np.around(x_refi*(2.5+y_refi), 8))
     assert_array_equal(ind1d, True)
 
@@ -1118,10 +1094,10 @@ def test_trirefiner_fortran_contiguous_triangles():
     # github issue 4180.  Test requires two arrays of triangles that are
     # identical except that one is C-contiguous and one is fortran-contiguous.
     triangles1 = np.array([[2, 0, 3], [2, 1, 0]])
-    assert not triangles1.flags.fnc
+    assert not np.isfortran(triangles1)
 
     triangles2 = np.array(triangles1, copy=True, order='F')
-    assert triangles2.flags.fnc
+    assert np.isfortran(triangles2)
 
     x = np.array([0.39, 0.59, 0.43, 0.32])
     y = np.array([33.99, 34.01, 34.19, 34.18])
@@ -1183,78 +1159,71 @@ def test_tricontourf_decreasing_levels():
         plt.tricontourf(x, y, z, [1.0, 0.0])
 
 
-def test_internal_cpp_api() -> None:
+def test_internal_cpp_api():
     # Following github issue 8197.
-    from matplotlib import _tri  # noqa: F401, ensure lazy-loaded module *is* loaded.
+    from matplotlib import _tri  # noqa: ensure lazy-loaded module *is* loaded.
 
     # C++ Triangulation.
     with pytest.raises(
             TypeError,
-            match=r'__init__\(\): incompatible constructor arguments.'):
-        mpl._tri.Triangulation()  # type: ignore[call-arg]
+            match=r'function takes exactly 7 arguments \(0 given\)'):
+        mpl._tri.Triangulation()
 
     with pytest.raises(
             ValueError, match=r'x and y must be 1D arrays of the same length'):
-        mpl._tri.Triangulation(np.array([]), np.array([1]), np.array([[]]), (), (), (),
-                               False)
+        mpl._tri.Triangulation([], [1], [[]], None, None, None, False)
 
-    x = np.array([0, 1, 1], dtype=np.float64)
-    y = np.array([0, 0, 1], dtype=np.float64)
+    x = [0, 1, 1]
+    y = [0, 0, 1]
     with pytest.raises(
             ValueError,
             match=r'triangles must be a 2D array of shape \(\?,3\)'):
-        mpl._tri.Triangulation(x, y, np.array([[0, 1]]), (), (), (), False)
+        mpl._tri.Triangulation(x, y, [[0, 1]], None, None, None, False)
 
-    tris = np.array([[0, 1, 2]], dtype=np.int_)
+    tris = [[0, 1, 2]]
     with pytest.raises(
             ValueError,
             match=r'mask must be a 1D array with the same length as the '
                   r'triangles array'):
-        mpl._tri.Triangulation(x, y, tris, np.array([0, 1]), (), (), False)
+        mpl._tri.Triangulation(x, y, tris, [0, 1], None, None, False)
 
     with pytest.raises(
             ValueError, match=r'edges must be a 2D array with shape \(\?,2\)'):
-        mpl._tri.Triangulation(x, y, tris, (), np.array([[1]]), (), False)
+        mpl._tri.Triangulation(x, y, tris, None, [[1]], None, False)
 
     with pytest.raises(
             ValueError,
             match=r'neighbors must be a 2D array with the same shape as the '
                   r'triangles array'):
-        mpl._tri.Triangulation(x, y, tris, (), (), np.array([[-1]]), False)
+        mpl._tri.Triangulation(x, y, tris, None, None, [[-1]], False)
 
-    triang = mpl._tri.Triangulation(x, y, tris, (), (), (), False)
+    triang = mpl._tri.Triangulation(x, y, tris, None, None, None, False)
 
     with pytest.raises(
             ValueError,
-            match=r'z must be a 1D array with the same length as the '
-                  r'triangulation x and y arrays'):
+            match=r'z array must have same length as triangulation x and y '
+                  r'array'):
         triang.calculate_plane_coefficients([])
 
-    for mask in ([0, 1], None):
-        with pytest.raises(
-                ValueError,
-                match=r'mask must be a 1D array with the same length as the '
-                      r'triangles array'):
-            triang.set_mask(mask)  # type: ignore[arg-type]
-
-    triang.set_mask(np.array([True]))
-    assert_array_equal(triang.get_edges(), np.empty((0, 2)))
-
-    triang.set_mask(())  # Equivalent to Python Triangulation mask=None
-    assert_array_equal(triang.get_edges(), [[1, 0], [2, 0], [2, 1]])
+    with pytest.raises(
+            ValueError,
+            match=r'mask must be a 1D array with the same length as the '
+                  r'triangles array'):
+        triang.set_mask([0, 1])
 
     # C++ TriContourGenerator.
     with pytest.raises(
             TypeError,
-            match=r'__init__\(\): incompatible constructor arguments.'):
-        mpl._tri.TriContourGenerator()  # type: ignore[call-arg]
+            match=r'function takes exactly 2 arguments \(0 given\)'):
+        mpl._tri.TriContourGenerator()
 
     with pytest.raises(
             ValueError,
-            match=r'z must be a 1D array with the same length as the x and y arrays'):
-        mpl._tri.TriContourGenerator(triang, np.array([1]))
+            match=r'z must be a 1D array with the same length as the x and y '
+                  r'arrays'):
+        mpl._tri.TriContourGenerator(triang, [1])
 
-    z = np.array([0, 1, 2])
+    z = [0, 1, 2]
     tcg = mpl._tri.TriContourGenerator(triang, z)
 
     with pytest.raises(
@@ -1263,15 +1232,14 @@ def test_internal_cpp_api() -> None:
 
     # C++ TrapezoidMapTriFinder.
     with pytest.raises(
-            TypeError,
-            match=r'__init__\(\): incompatible constructor arguments.'):
-        mpl._tri.TrapezoidMapTriFinder()  # type: ignore[call-arg]
+            TypeError, match=r'function takes exactly 1 argument \(0 given\)'):
+        mpl._tri.TrapezoidMapTriFinder()
 
     trifinder = mpl._tri.TrapezoidMapTriFinder(triang)
 
     with pytest.raises(
             ValueError, match=r'x and y must be array-like with same shape'):
-        trifinder.find_many(np.array([0]), np.array([0, 1]))
+        trifinder.find_many([0], [0, 1])
 
 
 def test_qhull_large_offset():
@@ -1323,34 +1291,6 @@ def test_tricontourset_reuse():
     assert tcs3._contour_generator == tcs1._contour_generator
 
 
-@pytest.mark.parametrize("plotter", ["tricontour", "tricontourf"])
-@check_figures_equal()
-def test_tricontour_triangles_kwarg(fig_test, fig_ref, plotter):
-    # Passing triangles by keyword used to fall through to Collection.set().
-    x = [0.0, 1.0, 2.0, 0.0, 1.0, 0.0]
-    y = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0]
-    z = [0.0, 1.0, 2.0, 1.0, 2.0, 3.0]
-    triangles = [[0, 1, 3], [1, 4, 3], [1, 2, 4], [3, 4, 5]]
-    levels = [0.5, 1.5, 2.5]
-    getattr(fig_test.subplots(), plotter)(x, y, z, triangles=triangles,
-                                          levels=levels)
-    getattr(fig_ref.subplots(), plotter)(x, y, triangles, z, levels=levels)
-
-
-@check_figures_equal()
-def test_tricontour_set_data(fig_test, fig_ref):
-    x = [0.0, 0.5, 1.0, 0.0, 0.5, 0.0]
-    y = [0.0, 0.0, 0.0, 0.5, 0.5, 1.0]
-    z1 = [0.0, 1.0, 2.0, 1.0, 2.0, 3.0]
-    z2 = [3.0, 2.0, 1.0, 2.0, 1.0, 0.0]
-    levels = [0.5, 1.5, 2.5]
-    triangles = [[0, 1, 3], [1, 4, 3], [1, 2, 4], [3, 4, 5]]
-    cs = fig_test.subplots().tricontour(x, y, z1, triangles=triangles,
-                                        levels=levels)
-    cs.set_data(x, y, z2, triangles=triangles)
-    fig_ref.subplots().tricontour(x, y, z2, triangles=triangles, levels=levels)
-
-
 @check_figures_equal()
 def test_triplot_with_ls(fig_test, fig_ref):
     x = [0, 2, 1]
@@ -1370,64 +1310,3 @@ def test_triplot_label():
     assert labels == ['label']
     assert len(handles) == 1
     assert handles[0] is lines
-
-
-def test_tricontour_path():
-    x = [0, 4, 4, 0, 2]
-    y = [0, 0, 4, 4, 2]
-    triang = mtri.Triangulation(x, y)
-    _, ax = plt.subplots()
-
-    # Line strip from boundary to boundary
-    cs = ax.tricontour(triang, [1, 0, 0, 0, 0], levels=[0.5])
-    paths = cs.get_paths()
-    assert len(paths) == 1
-    expected_vertices = [[2, 0], [1, 1], [0, 2]]
-    assert_array_almost_equal(paths[0].vertices, expected_vertices)
-    assert_array_equal(paths[0].codes, [1, 2, 2])
-    assert_array_almost_equal(
-        paths[0].to_polygons(closed_only=False), [expected_vertices])
-
-    # Closed line loop inside domain
-    cs = ax.tricontour(triang, [0, 0, 0, 0, 1], levels=[0.5])
-    paths = cs.get_paths()
-    assert len(paths) == 1
-    expected_vertices = [[3, 1], [3, 3], [1, 3], [1, 1], [3, 1]]
-    assert_array_almost_equal(paths[0].vertices, expected_vertices)
-    assert_array_equal(paths[0].codes, [1, 2, 2, 2, 79])
-    assert_array_almost_equal(paths[0].to_polygons(), [expected_vertices])
-
-
-def test_tricontourf_path():
-    x = [0, 4, 4, 0, 2]
-    y = [0, 0, 4, 4, 2]
-    triang = mtri.Triangulation(x, y)
-    _, ax = plt.subplots()
-
-    # Polygon inside domain
-    cs = ax.tricontourf(triang, [0, 0, 0, 0, 1], levels=[0.5, 1.5])
-    paths = cs.get_paths()
-    assert len(paths) == 1
-    expected_vertices = [[3, 1], [3, 3], [1, 3], [1, 1], [3, 1]]
-    assert_array_almost_equal(paths[0].vertices, expected_vertices)
-    assert_array_equal(paths[0].codes, [1, 2, 2, 2, 79])
-    assert_array_almost_equal(paths[0].to_polygons(), [expected_vertices])
-
-    # Polygon following boundary and inside domain
-    cs = ax.tricontourf(triang, [1, 0, 0, 0, 0], levels=[0.5, 1.5])
-    paths = cs.get_paths()
-    assert len(paths) == 1
-    expected_vertices = [[2, 0], [1, 1], [0, 2], [0, 0], [2, 0]]
-    assert_array_almost_equal(paths[0].vertices, expected_vertices)
-    assert_array_equal(paths[0].codes, [1, 2, 2, 2, 79])
-    assert_array_almost_equal(paths[0].to_polygons(), [expected_vertices])
-
-    # Polygon is outer boundary with hole
-    cs = ax.tricontourf(triang, [0, 0, 0, 0, 1], levels=[-0.5, 0.5])
-    paths = cs.get_paths()
-    assert len(paths) == 1
-    expected_vertices = [[0, 0], [4, 0], [4, 4], [0, 4], [0, 0],
-                         [1, 1], [1, 3], [3, 3], [3, 1], [1, 1]]
-    assert_array_almost_equal(paths[0].vertices, expected_vertices)
-    assert_array_equal(paths[0].codes, [1, 2, 2, 2, 79, 1, 2, 2, 2, 79])
-    assert_array_almost_equal(paths[0].to_polygons(), np.split(expected_vertices, [5]))

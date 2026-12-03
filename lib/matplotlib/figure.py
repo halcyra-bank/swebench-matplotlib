@@ -6,41 +6,26 @@
     Many methods are implemented in `FigureBase`.
 
 `SubFigure`
-    A logical figure inside a figure, usually added to a figure (or parent `SubFigure`)
-    with `Figure.add_subfigure` or `Figure.subfigures` methods.
+    A logical figure inside a figure, usually added to a figure (or parent
+    `SubFigure`) with `Figure.add_subfigure` or `Figure.subfigures` methods
+    (provisional API v3.4).
 
-Figures are typically created using pyplot methods `~.pyplot.figure`,
-`~.pyplot.subplots`, and `~.pyplot.subplot_mosaic`.
-
-.. plot::
-    :include-source:
-
-    fig, ax = plt.subplots(figsize=(2, 2), facecolor='lightskyblue',
-                           layout='constrained')
-    fig.suptitle('Figure')
-    ax.set_title('Axes', loc='left', fontstyle='oblique', fontsize='medium')
-
-Some situations call for directly instantiating a `~.figure.Figure` class,
-usually inside an application of some sort (see :ref:`user_interfaces` for a
-list of examples) .  More information about Figures can be found at
-:ref:`figure-intro`.
+`SubplotParams`
+    Control the default spacing between subplots.
 """
 
-from collections.abc import MutableSequence
 from contextlib import ExitStack
 import inspect
 import itertools
-import functools
 import logging
 from numbers import Integral
-import threading
 
 import numpy as np
 
 import matplotlib as mpl
 from matplotlib import _blocking_input, backend_bases, _docstring, projections
 from matplotlib.artist import (
-    Artist, ArtistList, allow_rasterization, _finalize_rasterization)
+    Artist, allow_rasterization, _finalize_rasterization)
 from matplotlib.backend_bases import (
     DrawEvent, FigureCanvasBase, NonGuiException, MouseButton, _get_renderer)
 import matplotlib._api as _api
@@ -49,28 +34,28 @@ import matplotlib.colorbar as cbar
 import matplotlib.image as mimage
 
 from matplotlib.axes import Axes
-from matplotlib.gridspec import GridSpec, SubplotParams
+from matplotlib.gridspec import GridSpec
 from matplotlib.layout_engine import (
     ConstrainedLayoutEngine, TightLayoutEngine, LayoutEngine,
     PlaceHolderLayoutEngine
 )
 import matplotlib.legend as mlegend
-from matplotlib.lines import Line2D
-from matplotlib.patches import Patch, Rectangle
+from matplotlib.patches import Rectangle
 from matplotlib.text import Text
-from matplotlib.transforms import (Affine2D, Bbox, BboxTransformTo, TransformedBbox)
+from matplotlib.transforms import (Affine2D, Bbox, BboxTransformTo,
+                                   TransformedBbox)
 
 _log = logging.getLogger(__name__)
 
 
 def _stale_figure_callback(self, val):
-    if (fig := self.get_figure(root=False)) is not None:
-        fig.stale = val
+    if self.figure:
+        self.figure.stale = val
 
 
 class _AxesStack:
     """
-    Helper class to track Axes in a figure.
+    Helper class to track axes in a figure.
 
     Axes are tracked both in the order in which they have been added
     (``self._axes`` insertion/iteration order) and in the separate "gca" stack
@@ -78,106 +63,91 @@ class _AxesStack:
     """
 
     def __init__(self):
-        self._axes = {}  # Mapping of Axes to "gca" order.
+        self._axes = {}  # Mapping of axes to "gca" order.
         self._counter = itertools.count()
 
     def as_list(self):
-        """List the Axes that have been added to the figure."""
+        """List the axes that have been added to the figure."""
         return [*self._axes]  # This relies on dict preserving order.
 
     def remove(self, a):
-        """Remove the Axes from the stack."""
+        """Remove the axes from the stack."""
         self._axes.pop(a)
 
     def bubble(self, a):
-        """Move an Axes, which must already exist in the stack, to the top."""
+        """Move an axes, which must already exist in the stack, to the top."""
         if a not in self._axes:
             raise ValueError("Axes has not been added yet")
         self._axes[a] = next(self._counter)
 
     def add(self, a):
-        """Add an Axes to the stack, ignoring it if already present."""
+        """Add an axes to the stack, ignoring it if already present."""
         if a not in self._axes:
             self._axes[a] = next(self._counter)
 
     def current(self):
-        """Return the active Axes, or None if the stack is empty."""
+        """Return the active axes, or None if the stack is empty."""
         return max(self._axes, key=self._axes.__getitem__, default=None)
 
-    def __getstate__(self):
-        return {
-            **vars(self),
-            "_counter": max(self._axes.values(), default=0)
-        }
 
-    def __setstate__(self, state):
-        next_counter = state.pop('_counter')
-        vars(self).update(state)
-        self._counter = itertools.count(next_counter)
-
-
-class _FigureArtistList(ArtistList, MutableSequence):
+class SubplotParams:
     """
-    A sublist of Figure children based on their type.  This subclass exists only to
-    provide deprecation warnings.  When the deprecations expire, use ArtistList
-    directly.
+    A class to hold the parameters for a subplot.
     """
-    @property
-    def _dep_message(self):
-        return (f'Modification of the (Sub)Figure.{self._prop_name} property '
-                'was deprecated in Matplotlib %(since)s and will stop working '
-                'in %(removal)s.  Use %(alternative)s instead.')
 
-    def insert(self, index, item):
-        _api.warn_deprecated(
-            '3.12',
-            message=self._dep_message,
-            alternative='(Sub)Figure.add_artist')
-        try:
-            index = self._parent._children.index(self[index])
-        except IndexError:
-            index = None
-        self._parent.add_artist(item)
-        if index is not None:
-            # Move new item to the specified index, if there's something to
-            # put it before.
-            self._parent._children[index:index] = [self._parent._children.pop()]
+    def __init__(self, left=None, bottom=None, right=None, top=None,
+                 wspace=None, hspace=None):
+        """
+        Defaults are given by :rc:`figure.subplot.[name]`.
 
-    def __setitem__(self, key, item):
-        _api.warn_deprecated(
-            '3.12',
-            message=self._dep_message,
-            alternative='Artist.remove() and (Sub)Figure.add_artist')
-        del self[key]
-        if isinstance(key, slice):
-            key = key.start
-        if not np.iterable(item):
-            self.insert(key, item)
-            return
+        Parameters
+        ----------
+        left : float
+            The position of the left edge of the subplots,
+            as a fraction of the figure width.
+        right : float
+            The position of the right edge of the subplots,
+            as a fraction of the figure width.
+        bottom : float
+            The position of the bottom edge of the subplots,
+            as a fraction of the figure height.
+        top : float
+            The position of the top edge of the subplots,
+            as a fraction of the figure height.
+        wspace : float
+            The width of the padding between subplots,
+            as a fraction of the average Axes width.
+        hspace : float
+            The height of the padding between subplots,
+            as a fraction of the average Axes height.
+        """
+        for key in ["left", "bottom", "right", "top", "wspace", "hspace"]:
+            setattr(self, key, mpl.rcParams[f"figure.subplot.{key}"])
+        self.update(left, bottom, right, top, wspace, hspace)
 
-        try:
-            index = self._parent._children.index(self[key])
-        except IndexError:
-            index = None
-        for i, artist in enumerate(item):
-            self._parent.add_artist(artist)
-        if index is not None:
-            # Move new items to the specified index, if there's something
-            # to put it before.
-            i = -(i + 1)
-            self._parent._children[index:index] = self._parent._children[i:]
-            del self._parent._children[i:]
-
-    def __delitem__(self, key):
-        _api.warn_deprecated(
-            '3.12',
-            message=self._dep_message,
-            alternative='Artist.remove()')
-        if isinstance(key, slice):
-            for artist in self[key]:
-                artist.remove()
-        else:
-            self[key].remove()
+    def update(self, left=None, bottom=None, right=None, top=None,
+               wspace=None, hspace=None):
+        """
+        Update the dimensions of the passed parameters. *None* means unchanged.
+        """
+        if ((left if left is not None else self.left)
+                >= (right if right is not None else self.right)):
+            raise ValueError('left cannot be >= right')
+        if ((bottom if bottom is not None else self.bottom)
+                >= (top if top is not None else self.top)):
+            raise ValueError('bottom cannot be >= top')
+        if left is not None:
+            self.left = left
+        if right is not None:
+            self.right = right
+        if bottom is not None:
+            self.bottom = bottom
+        if top is not None:
+            self.top = top
+        if wspace is not None:
+            self.wspace = wspace
+        if hspace is not None:
+            self.hspace = hspace
 
 
 class FigureBase(Artist):
@@ -197,50 +167,33 @@ class FigureBase(Artist):
         self._supxlabel = None
         self._supylabel = None
 
-        # groupers to keep track of x, y labels and title we want to align.
-        # see self.align_xlabels, self.align_ylabels,
-        # self.align_titles, and axis._get_tick_boxes_siblings
-        self._align_label_groups = {
-            "x": cbook.Grouper(),
-            "y": cbook.Grouper(),
-            "title": cbook.Grouper()
-        }
+        # groupers to keep track of x and y labels we want to align.
+        # see self.align_xlabels and self.align_ylabels and
+        # axis._get_tick_boxes_siblings
+        self._align_label_groups = {"x": cbook.Grouper(), "y": cbook.Grouper()}
 
-        self._localaxes = []  # track all Axes
+        self.figure = self
+        self._localaxes = []  # track all axes
+        self.artists = []
+        self.lines = []
+        self.patches = []
+        self.texts = []
+        self.images = []
+        self.legends = []
         self.subfigs = []
-        self._children = []  # All artists except SubFigure and Axes
         self.stale = True
         self.suppressComposite = None
         self.set(**kwargs)
 
-    @property
-    def artists(self):
-        return _FigureArtistList(self, 'artists', invalid_types=(
-            mimage.FigureImage, mlegend.Legend, Line2D, Patch, Text))
-
-    @property
-    def images(self):
-        return _FigureArtistList(self, 'images', valid_types=mimage.FigureImage)
-
-    @property
-    def legends(self):
-        return _FigureArtistList(self, 'legends', valid_types=mlegend.Legend)
-
-    @property
-    def lines(self):
-        return _FigureArtistList(self, 'lines', valid_types=Line2D)
-
-    @property
-    def patches(self):
-        return _FigureArtistList(self, 'patches', valid_types=Patch)
-
-    @property
-    def texts(self):
-        return _FigureArtistList(self, 'texts', valid_types=Text)
-
     def _get_draw_artists(self, renderer):
         """Also runs apply_aspect"""
         artists = self.get_children()
+        for sfig in self.subfigs:
+            artists.remove(sfig)
+            childa = sfig.get_children()
+            for child in childa:
+                if child in artists:
+                    artists.remove(child)
 
         artists.remove(self.patch)
         artists = sorted(
@@ -279,15 +232,14 @@ class FigureBase(Artist):
             Selects which ticklabels to rotate.
         """
         _api.check_in_list(['major', 'minor', 'both'], which=which)
-        axes = [ax for ax in self.axes if ax._label != '<colorbar>']
-        allsubplots = all(ax.get_subplotspec() for ax in axes)
-        if len(axes) == 1:
+        allsubplots = all(ax.get_subplotspec() for ax in self.axes)
+        if len(self.axes) == 1:
             for label in self.axes[0].get_xticklabels(which=which):
                 label.set_ha(ha)
                 label.set_rotation(rotation)
         else:
             if allsubplots:
-                for ax in axes:
+                for ax in self.get_axes():
                     if ax.get_subplotspec().is_last_row():
                         for label in ax.get_xticklabels(which=which):
                             label.set_ha(ha)
@@ -297,8 +249,7 @@ class FigureBase(Artist):
                             label.set_visible(False)
                         ax.set_xlabel('')
 
-        engine = self.get_layout_engine()
-        if allsubplots and (engine is None or engine.adjust_compatible):
+        if allsubplots:
             self.subplots_adjust(bottom=bottom)
         self.stale = True
 
@@ -314,67 +265,6 @@ class FigureBase(Artist):
                 *self.legends,
                 *self.subfigs]
 
-    def get_figure(self, root=None):
-        """
-        Return the `.Figure` or `.SubFigure` instance the (Sub)Figure belongs to.
-
-        Parameters
-        ----------
-        root : bool, default=True
-            If False, return the (Sub)Figure this artist is on.  If True,
-            return the root Figure for a nested tree of SubFigures.
-
-            .. deprecated:: 3.10
-
-                From version 3.12 *root* will default to False.
-        """
-        if self._root_figure is self:
-            # Top level Figure
-            return self
-
-        if self._parent is self._root_figure:
-            # Return early to prevent the deprecation warning when *root* does not
-            # matter
-            return self._parent
-
-        if root is None:
-            # When deprecation expires, consider removing the docstring and just
-            # inheriting the one from Artist.
-            message = ('From Matplotlib 3.12 SubFigure.get_figure will by default '
-                       'return the direct parent figure, which may be a SubFigure. '
-                       'To suppress this warning, pass the root parameter.  Pass '
-                       '`True` to maintain the old behavior and `False` to opt-in to '
-                       'the future behavior.')
-            _api.warn_deprecated('3.10', message=message)
-            root = True
-
-        if root:
-            return self._root_figure
-
-        return self._parent
-
-    def set_figure(self, fig):
-        """
-        .. deprecated:: 3.10
-            Currently this method will raise an exception if *fig* is anything other
-            than the root `.Figure` this (Sub)Figure is on.  In future it will always
-            raise an exception.
-        """
-        no_switch = ("The parent and root figures of a (Sub)Figure are set at "
-                     "instantiation and cannot be changed.")
-        if fig is self._root_figure:
-            _api.warn_deprecated(
-                "3.10",
-                message=(f"{no_switch} From Matplotlib 3.12 this operation will raise "
-                         "an exception."))
-            return
-
-        raise ValueError(no_switch)
-
-    figure = property(functools.partial(get_figure, root=True), set_figure,
-                      doc=("The root `Figure`.  To get the parent of a `SubFigure`, "
-                           "use the `get_figure` method."))
-
     def contains(self, mouseevent):
         """
         Test whether the mouse event occurred on the figure.
@@ -383,12 +273,15 @@ class FigureBase(Artist):
         -------
             bool, {}
         """
-        if self._different_canvas(mouseevent):
-            return False, {}
+        inside, info = self._default_contains(mouseevent, figure=self)
+        if inside is not None:
+            return inside, info
         inside = self.bbox.contains(mouseevent.x, mouseevent.y)
         return inside, {}
 
-    def get_window_extent(self, renderer=None):
+    @_api.delete_parameter("3.6", "args")
+    @_api.delete_parameter("3.6", "kwargs")
+    def get_window_extent(self, renderer=None, *args, **kwargs):
         # docstring inherited
         return self.bbox
 
@@ -433,6 +326,8 @@ default: %(va)s
             Additional kwargs are `matplotlib.text.Text` properties.
         """
 
+        suplab = getattr(self, info['name'])
+
         x = kwargs.pop('x', None)
         y = kwargs.pop('y', None)
         if info['name'] in ['_supxlabel', '_suptitle']:
@@ -444,35 +339,33 @@ default: %(va)s
         if y is None:
             y = info['y0']
 
-        kwargs = cbook.normalize_kwargs(kwargs, Text)
-        kwargs.setdefault('horizontalalignment', info['ha'])
-        kwargs.setdefault('verticalalignment', info['va'])
-        kwargs.setdefault('rotation', info['rotation'])
+        if 'horizontalalignment' not in kwargs and 'ha' not in kwargs:
+            kwargs['horizontalalignment'] = info['ha']
+        if 'verticalalignment' not in kwargs and 'va' not in kwargs:
+            kwargs['verticalalignment'] = info['va']
+        if 'rotation' not in kwargs:
+            kwargs['rotation'] = info['rotation']
 
         if 'fontproperties' not in kwargs:
-            kwargs.setdefault('fontsize', mpl.rcParams[info['size']])
-            kwargs.setdefault('fontweight', mpl.rcParams[info['weight']])
+            if 'fontsize' not in kwargs and 'size' not in kwargs:
+                kwargs['size'] = mpl.rcParams[info['size']]
+            if 'fontweight' not in kwargs and 'weight' not in kwargs:
+                kwargs['weight'] = mpl.rcParams[info['weight']]
 
-        suplab = getattr(self, info['name'])
+        sup = self.text(x, y, t, **kwargs)
         if suplab is not None:
             suplab.set_text(t)
             suplab.set_position((x, y))
-            suplab.set(**kwargs)
+            suplab.update_from(sup)
+            sup.remove()
         else:
-            suplab = self.text(x, y, t, **kwargs)
-            setattr(self, info['name'], suplab)
-            suplab._remove_method = functools.partial(self._remove_suplabel,
-                                                      name=info['name'])
-
+            suplab = sup
         suplab._autopos = autopos
+        setattr(self, info['name'], suplab)
         self.stale = True
         return suplab
 
-    def _remove_suplabel(self, label, name):
-        self._children.remove(label)
-        setattr(self, name, None)
-
-    @_docstring.Substitution(x0=0.5, y0=0.98, name='super title', ha='center',
+    @_docstring.Substitution(x0=0.5, y0=0.98, name='suptitle', ha='center',
                              va='top', rc='title')
     @_docstring.copy(_suplabels)
     def suptitle(self, t, **kwargs):
@@ -482,12 +375,7 @@ default: %(va)s
                 'size': 'figure.titlesize', 'weight': 'figure.titleweight'}
         return self._suplabels(t, info, **kwargs)
 
-    def get_suptitle(self):
-        """Return the suptitle as string or an empty string if not set."""
-        text_obj = self._suptitle
-        return "" if text_obj is None else text_obj.get_text()
-
-    @_docstring.Substitution(x0=0.5, y0=0.01, name='super xlabel', ha='center',
+    @_docstring.Substitution(x0=0.5, y0=0.01, name='supxlabel', ha='center',
                              va='bottom', rc='label')
     @_docstring.copy(_suplabels)
     def supxlabel(self, t, **kwargs):
@@ -497,12 +385,7 @@ default: %(va)s
                 'size': 'figure.labelsize', 'weight': 'figure.labelweight'}
         return self._suplabels(t, info, **kwargs)
 
-    def get_supxlabel(self):
-        """Return the supxlabel as string or an empty string if not set."""
-        text_obj = self._supxlabel
-        return "" if text_obj is None else text_obj.get_text()
-
-    @_docstring.Substitution(x0=0.02, y0=0.5, name='super ylabel', ha='left',
+    @_docstring.Substitution(x0=0.02, y0=0.5, name='supylabel', ha='left',
                              va='center', rc='label')
     @_docstring.copy(_suplabels)
     def supylabel(self, t, **kwargs):
@@ -512,11 +395,6 @@ default: %(va)s
                 'rotation_mode': 'anchor', 'size': 'figure.labelsize',
                 'weight': 'figure.labelweight'}
         return self._suplabels(t, info, **kwargs)
-
-    def get_supylabel(self):
-        """Return the supylabel as string or an empty string if not set."""
-        text_obj = self._supylabel
-        return "" if text_obj is None else text_obj.get_text()
 
     def get_edgecolor(self):
         """Get the edge color of the Figure rectangle."""
@@ -556,7 +434,7 @@ default: %(va)s
 
         Parameters
         ----------
-        color : :mpltype:`color`
+        color : color
         """
         self.patch.set_edgecolor(color)
 
@@ -566,7 +444,7 @@ default: %(va)s
 
         Parameters
         ----------
-        color : :mpltype:`color`
+        color : color
         """
         self.patch.set_facecolor(color)
 
@@ -608,19 +486,19 @@ default: %(va)s
             The added artist.
         """
         artist.set_figure(self)
-        self._children.append(artist)
-        artist._remove_method = self._children.remove
+        self.artists.append(artist)
+        artist._remove_method = self.artists.remove
 
         if not artist.is_transform_set():
             artist.set_transform(self.transSubfigure)
 
-        if clip and artist.get_clip_path() is None:
+        if clip:
             artist.set_clip_path(self.patch)
 
         self.stale = True
         return artist
 
-    @_docstring.interpd
+    @_docstring.dedent_interpd
     def add_axes(self, *args, **kwargs):
         """
         Add an `~.axes.Axes` to the figure.
@@ -651,10 +529,10 @@ default: %(va)s
             is incompatible with *projection* and *polar*.  See
             :ref:`axisartist_users-guide-index` for examples.
 
-        sharex, sharey : `~matplotlib.axes.Axes`, optional
+        sharex, sharey : `~.axes.Axes`, optional
             Share the x or y `~matplotlib.axis` with sharex and/or sharey.
             The axis will have the same limits, ticks, and scale as the axis
-            of the shared Axes.
+            of the shared axes.
 
         label : str
             A label for the returned Axes.
@@ -662,7 +540,7 @@ default: %(va)s
         Returns
         -------
         `~.axes.Axes`, or a subclass of `~.axes.Axes`
-            The returned Axes class depends on the projection used. It is
+            The returned axes class depends on the projection used. It is
             `~.axes.Axes` if rectilinear projection is used and
             `.projections.polar.PolarAxes` if polar projection is used.
 
@@ -707,33 +585,34 @@ default: %(va)s
         """
 
         if not len(args) and 'rect' not in kwargs:
-            raise TypeError("add_axes() missing 1 required positional argument: 'rect'")
+            raise TypeError(
+                "add_axes() missing 1 required positional argument: 'rect'")
         elif 'rect' in kwargs:
             if len(args):
-                raise TypeError("add_axes() got multiple values for argument 'rect'")
+                raise TypeError(
+                    "add_axes() got multiple values for argument 'rect'")
             args = (kwargs.pop('rect'), )
-        if len(args) != 1:
-            raise _api.nargs_error("add_axes", 1, len(args))
 
         if isinstance(args[0], Axes):
-            a, = args
+            a = args[0]
             key = a._projection_init
-            if a.get_figure(root=False) is not self:
+            if a.get_figure() is not self:
                 raise ValueError(
                     "The Axes must have been created in the present figure")
         else:
-            rect, = args
+            rect = args[0]
             if not np.isfinite(rect).all():
-                raise ValueError(f'all entries in rect must be finite not {rect}')
-            projection_class, pkw = self._process_projection_requirements(**kwargs)
+                raise ValueError('all entries in rect must be finite '
+                                 'not {}'.format(rect))
+            projection_class, pkw = self._process_projection_requirements(
+                *args, **kwargs)
 
-            # create the new Axes using the Axes class given
+            # create the new axes using the axes class given
             a = projection_class(self, rect, **pkw)
             key = (projection_class, pkw)
-
         return self._add_axes_internal(a, key)
 
-    @_docstring.interpd
+    @_docstring.dedent_interpd
     def add_subplot(self, *args, **kwargs):
         """
         Add an `~.axes.Axes` to the figure as part of a subplot arrangement.
@@ -782,10 +661,10 @@ default: %(va)s
             is incompatible with *projection* and *polar*.  See
             :ref:`axisartist_users-guide-index` for examples.
 
-        sharex, sharey : `~matplotlib.axes.Axes`, optional
+        sharex, sharey : `~.axes.Axes`, optional
             Share the x or y `~matplotlib.axis` with sharex and/or sharey.
             The axis will have the same limits, ticks, and scale as the axis
-            of the shared Axes.
+            of the shared axes.
 
         label : str
             A label for the returned Axes.
@@ -837,14 +716,15 @@ default: %(va)s
         if 'figure' in kwargs:
             # Axes itself allows for a 'figure' kwarg, but since we want to
             # bind the created Axes to self, it is not allowed here.
-            raise _api.kwarg_error("add_subplot", "figure")
+            raise TypeError(
+                "add_subplot() got an unexpected keyword argument 'figure'")
 
         if (len(args) == 1
                 and isinstance(args[0], mpl.axes._base._AxesBase)
                 and args[0].get_subplotspec()):
             ax = args[0]
             key = ax._projection_init
-            if ax.get_figure(root=False) is not self:
+            if ax.get_figure() is not self:
                 raise ValueError("The Axes must have been created in "
                                  "the present figure")
         else:
@@ -856,7 +736,8 @@ default: %(va)s
             if (len(args) == 1 and isinstance(args[0], Integral)
                     and 100 <= args[0] <= 999):
                 args = tuple(map(int, str(args[0])))
-            projection_class, pkw = self._process_projection_requirements(**kwargs)
+            projection_class, pkw = self._process_projection_requirements(
+                *args, **kwargs)
             ax = projection_class(self, *args, **pkw)
             key = (projection_class, pkw)
         return self._add_axes_internal(ax, key)
@@ -904,8 +785,6 @@ default: %(va)s
 
             When subplots have a shared axis that has units, calling
             `.Axis.set_units` will update each axis with the new units.
-
-            Note that it is not possible to unshare axes.
 
         squeeze : bool, default: True
             - If True, extra dimensions are squeezed out from the returned
@@ -965,7 +844,7 @@ default: %(va)s
             y = np.sin(x**2)
 
             # Create a figure
-            fig = plt.figure()
+            plt.figure()
 
             # Create a subplot
             ax = fig.subplots()
@@ -1016,43 +895,38 @@ default: %(va)s
         """
         Remove the `~.axes.Axes` *ax* from the figure; update the current Axes.
         """
-        self._remove_axes(ax, owners=[self._axstack, self._localaxes])
 
-    def _remove_axes(self, ax, owners):
-        """
-        Common helper for removal of standard Axes (via delaxes) and of child Axes.
+        def _reset_locators_and_formatters(axis):
+            # Set the formatters and locators to be associated with axis
+            # (where previously they may have been associated with another
+            # Axis instance)
+            axis.get_major_formatter().set_axis(axis)
+            axis.get_major_locator().set_axis(axis)
+            axis.get_minor_formatter().set_axis(axis)
+            axis.get_minor_locator().set_axis(axis)
 
-        Parameters
-        ----------
-        ax : `~.AxesBase`
-            The Axes to remove.
-        owners
-            List of objects (list or _AxesStack) "owning" the Axes, from which the Axes
-            will be remove()d.
-        """
-        for owner in owners:
-            owner.remove(ax)
+        def _break_share_link(ax, grouper):
+            siblings = grouper.get_siblings(ax)
+            if len(siblings) > 1:
+                grouper.remove(ax)
+                for last_ax in siblings:
+                    if ax is not last_ax:
+                        return last_ax
+            return None
 
+        self._axstack.remove(ax)
         self._axobservers.process("_axes_change_event", self)
         self.stale = True
-        self._root_figure.canvas.release_mouse(ax)
+        self._localaxes.remove(ax)
 
-        for name in ax._axis_names:  # Break link between any shared Axes
-            grouper = ax._shared_axes[name]
-            siblings = grouper.get_siblings(ax, include_self=False)
-            if not siblings:  # Axes was not shared along this axis; we're done.
-                continue
-            grouper.remove(ax)
-            # Formatters and locators may previously have been associated with the now
-            # removed axis.  Update them to point to an axis still there (we can pick
-            # any of them, and use the first sibling).
-            remaining_axis = siblings[0]._axis_map[name]
-            remaining_axis.get_major_formatter().set_axis(remaining_axis)
-            remaining_axis.get_major_locator().set_axis(remaining_axis)
-            remaining_axis.get_minor_formatter().set_axis(remaining_axis)
-            remaining_axis.get_minor_locator().set_axis(remaining_axis)
+        # Break link between any shared axes
+        for name in ax._axis_names:
+            last_ax = _break_share_link(ax, ax._shared_axes[name])
+            if last_ax is not None:
+                _reset_locators_and_formatters(getattr(last_ax, f"{name}axis"))
 
-        ax._twinned_axes.remove(ax)  # Break link between any twinned Axes.
+        # Break link between any twinned axes
+        _break_share_link(ax, ax._twinned_axes)
 
     def clear(self, keep_observers=False):
         """
@@ -1060,13 +934,13 @@ default: %(va)s
 
         Parameters
         ----------
-        keep_observers : bool, default: False
+        keep_observers: bool, default: False
             Set *keep_observers* to True if, for example,
             a gui widget is tracking the Axes in the figure.
         """
         self.suppressComposite = None
 
-        # first clear the Axes in any subfigures
+        # first clear the axes in any subfigures
         for subfig in self.subfigs:
             subfig.clear(keep_observers=keep_observers)
         self.subfigs = []
@@ -1075,8 +949,12 @@ default: %(va)s
             ax.clear()
             self.delaxes(ax)  # Remove ax from self._axstack.
 
-        self._children = []
-        self.subplotpars.reset()
+        self.artists = []
+        self.lines = []
+        self.patches = []
+        self.texts = []
+        self.images = []
+        self.legends = []
         if not keep_observers:
             self._axobservers = cbook.CallbackRegistry()
         self._suptitle = None
@@ -1096,7 +974,7 @@ default: %(va)s
 
         Parameters
         ----------
-        keep_observers : bool, default: False
+        keep_observers: bool, default: False
             Set *keep_observers* to True if, for example,
             a gui widget is tracking the Axes in the figure.
         """
@@ -1108,7 +986,7 @@ default: %(va)s
     #    " legend(" -> " figlegend(" for the signatures
     #    "fig.legend(" -> "plt.figlegend" for the code examples
     #    "ax.plot" -> "plt.plot" for consistency in using pyplot when able
-    @_docstring.interpd
+    @_docstring.dedent_interpd
     def legend(self, *args, **kwargs):
         """
         Place a legend on the figure.
@@ -1207,7 +1085,7 @@ default: %(va)s
 
         Other Parameters
         ----------------
-        %(_legend_kw_figure)s
+        %(_legend_kw_doc)s
 
         See Also
         --------
@@ -1216,19 +1094,34 @@ default: %(va)s
         Notes
         -----
         Some artists are not supported by this function.  See
-        :ref:`legend_guide` for details.
+        :doc:`/tutorials/intermediate/legend_guide` for details.
         """
 
-        handles, labels, kwargs = mlegend._parse_legend_args(self.axes, *args, **kwargs)
+        handles, labels, extra_args, kwargs = mlegend._parse_legend_args(
+                self.axes,
+                *args,
+                **kwargs)
+        # check for third arg
+        if len(extra_args):
+            # _api.warn_deprecated(
+            #     "2.1",
+            #     message="Figure.legend will accept no more than two "
+            #     "positional arguments in the future.  Use "
+            #     "'fig.legend(handles, labels, loc=location)' "
+            #     "instead.")
+            # kwargs['loc'] = extra_args[0]
+            # extra_args = extra_args[1:]
+            pass
+        transform = kwargs.pop('bbox_transform', self.transSubfigure)
         # explicitly set the bbox transform if the user hasn't.
-        kwargs.setdefault("bbox_transform", self.transSubfigure)
-        l = mlegend.Legend(self, handles, labels, **kwargs)
-        self._children.append(l)
-        l._remove_method = self._children.remove
+        l = mlegend.Legend(self, handles, labels, *extra_args,
+                           bbox_transform=transform, **kwargs)
+        self.legends.append(l)
+        l._remove_method = self.legends.remove
         self.stale = True
         return l
 
-    @_docstring.interpd
+    @_docstring.dedent_interpd
     def text(self, x, y, s, fontdict=None, **kwargs):
         """
         Add text to figure.
@@ -1273,12 +1166,12 @@ default: %(va)s
         text.set_figure(self)
         text.stale_callback = _stale_figure_callback
 
-        self._children.append(text)
-        text._remove_method = self._children.remove
+        self.texts.append(text)
+        text._remove_method = self.texts.remove
         self.stale = True
         return text
 
-    @_docstring.interpd
+    @_docstring.dedent_interpd
     def colorbar(
             self, mappable, cax=None, ax=None, use_gridspec=True, **kwargs):
         """
@@ -1287,30 +1180,25 @@ default: %(va)s
         Parameters
         ----------
         mappable
-            The `matplotlib.colorizer.ColorizingArtist` (i.e., `.AxesImage`,
+            The `matplotlib.cm.ScalarMappable` (i.e., `.AxesImage`,
             `.ContourSet`, etc.) described by this colorbar.  This argument is
             mandatory for the `.Figure.colorbar` method but optional for the
             `.pyplot.colorbar` function, which sets the default to the current
             image.
 
-            Note that one can create a `.colorizer.ColorizingArtist` "on-the-fly"
-            to generate colorbars not attached to a previously drawn artist, e.g.
+            Note that one can create a `.ScalarMappable` "on-the-fly" to
+            generate colorbars not attached to a previously drawn artist, e.g.
             ::
 
-                cr = colorizer.Colorizer(norm=norm, cmap=cmap)
-                fig.colorbar(colorizer.ColorizingArtist(cr), ax=ax)
+                fig.colorbar(cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax)
 
         cax : `~matplotlib.axes.Axes`, optional
-            Axes into which the colorbar will be drawn.  If `None`, then a new
-            Axes is created and the space for it will be stolen from the Axes(s)
-            specified in *ax*.
+            Axes into which the colorbar will be drawn.
 
-        ax : `~matplotlib.axes.Axes` or iterable or `numpy.ndarray` of Axes, optional
-            The one or more parent Axes from which space for a new colorbar Axes
-            will be stolen. This parameter is only used if *cax* is not set.
-
-            Defaults to the Axes that contains the mappable used to create the
-            colorbar.
+        ax : `~.axes.Axes` or list or `numpy.ndarray` of Axes, optional
+            One or more parent axes from which space for a new colorbar axes
+            will be stolen, if *cax* is None.  This has no effect if *cax* is
+            set.
 
         use_gridspec : bool, optional
             If *cax* is ``None``, a new *cax* is created as an instance of
@@ -1332,14 +1220,14 @@ default: %(va)s
         included automatically.
 
         The *shrink* kwarg provides a simple way to scale the colorbar with
-        respect to the Axes. Note that if *cax* is specified, it determines the
-        size of the colorbar, and *shrink* and *aspect* are ignored.
+        respect to the axes. Note that if *cax* is specified, it determines the
+        size of the colorbar and *shrink* and *aspect* kwargs are ignored.
 
         For more precise control, you can manually specify the positions of the
         axes objects in which the mappable and the colorbar are drawn.  In this
-        case, do not use any of the Axes properties kwargs.
+        case, do not use any of the axes properties kwargs.
 
-        It is known that some vector graphics viewers (svg and pdf) render
+        It is known that some vector graphics viewers (svg and pdf) renders
         white gaps between segments of the colorbar.  This is due to bugs in
         the viewers, not Matplotlib.  As a workaround, the colorbar can be
         rendered with overlapping segments::
@@ -1351,52 +1239,46 @@ default: %(va)s
         However, this has negative consequences in other circumstances, e.g.
         with semi-transparent images (alpha < 1) and colorbar extensions;
         therefore, this workaround is not used by default (see issue #1188).
-
         """
 
         if ax is None:
             ax = getattr(mappable, "axes", None)
 
+        if (self.get_layout_engine() is not None and
+                not self.get_layout_engine().colorbar_gridspec):
+            use_gridspec = False
+        # Store the value of gca so that we can set it back later on.
         if cax is None:
             if ax is None:
-                raise ValueError(
+                _api.warn_deprecated("3.6", message=(
                     'Unable to determine Axes to steal space for Colorbar. '
+                    'Using gca(), but will raise in the future. '
                     'Either provide the *cax* argument to use as the Axes for '
                     'the Colorbar, provide the *ax* argument to steal space '
-                    'from it, or add *mappable* to an Axes.')
-            fig = (  # Figure of first Axes; logic copied from make_axes.
-                [*ax.flat] if isinstance(ax, np.ndarray)
-                else [*ax] if np.iterable(ax)
-                else [ax])[0].get_figure(root=False)
-            current_ax = fig.gca()
-            if (fig.get_layout_engine() is not None and
-                    not fig.get_layout_engine().colorbar_gridspec):
-                use_gridspec = False
+                    'from it, or add *mappable* to an Axes.'))
+                ax = self.gca()
+            current_ax = self.gca()
+            userax = False
             if (use_gridspec
                     and isinstance(ax, mpl.axes._base._AxesBase)
                     and ax.get_subplotspec()):
                 cax, kwargs = cbar.make_axes_gridspec(ax, **kwargs)
             else:
                 cax, kwargs = cbar.make_axes(ax, **kwargs)
-            # make_axes calls add_{axes,subplot} which changes gca; undo that.
-            fig.sca(current_ax)
             cax.grid(visible=False, which='both', axis='both')
+        else:
+            userax = True
 
-        if (hasattr(mappable, "get_figure") and
-                (mappable_host_fig := mappable.get_figure(root=True)) is not None):
-            # Warn in case of mismatch
-            if mappable_host_fig is not self._root_figure:
-                _api.warn_external(
-                        f'Adding colorbar to a different Figure '
-                        f'{repr(mappable_host_fig)} than '
-                        f'{repr(self._root_figure)} which '
-                        f'fig.colorbar is called on.')
+        # need to remove kws that cannot be passed to Colorbar
+        NON_COLORBAR_KEYS = ['fraction', 'pad', 'shrink', 'aspect', 'anchor',
+                             'panchor']
+        cb_kw = {k: v for k, v in kwargs.items() if k not in NON_COLORBAR_KEYS}
 
-        NON_COLORBAR_KEYS = [  # remove kws that cannot be passed to Colorbar
-            'fraction', 'pad', 'shrink', 'aspect', 'anchor', 'panchor']
-        cb = cbar.Colorbar(cax, mappable, **{
-            k: v for k, v in kwargs.items() if k not in NON_COLORBAR_KEYS})
-        cax.get_figure(root=False).stale = True
+        cb = cbar.Colorbar(cax, mappable, **cb_kw)
+
+        if not userax:
+            self.sca(current_ax)
+        self.stale = True
         return cb
 
     def subplots_adjust(self, left=None, bottom=None, right=None, top=None,
@@ -1406,8 +1288,6 @@ default: %(va)s
 
         Unset parameters are left unmodified; initial values are given by
         :rc:`figure.subplot.[name]`.
-
-        .. plot:: _embedded_plots/figure_subplots_adjust.py
 
         Parameters
         ----------
@@ -1445,7 +1325,7 @@ default: %(va)s
 
     def align_xlabels(self, axs=None):
         """
-        Align the xlabels of subplots in the same subplot row if label
+        Align the xlabels of subplots in the same subplot column if label
         alignment is being done automatically (i.e. the label position is
         not manually set).
 
@@ -1459,27 +1339,27 @@ default: %(va)s
         Parameters
         ----------
         axs : list of `~matplotlib.axes.Axes`
-            Optional list of (or `~numpy.ndarray`) `~matplotlib.axes.Axes`
+            Optional list of (or ndarray) `~matplotlib.axes.Axes`
             to align the xlabels.
             Default is to align all Axes on the figure.
 
         See Also
         --------
         matplotlib.figure.Figure.align_ylabels
-        matplotlib.figure.Figure.align_titles
         matplotlib.figure.Figure.align_labels
 
         Notes
         -----
-        This assumes that all Axes in ``axs`` are from the same `.GridSpec`,
-        so that their `.SubplotSpec` positions correspond to figure positions.
+        This assumes that ``axs`` are from the same `.GridSpec`, so that
+        their `.SubplotSpec` positions correspond to figure positions.
 
         Examples
         --------
         Example with rotated xtick labels::
 
             fig, axs = plt.subplots(1, 2)
-            axs[0].tick_params(axis='x', rotation=55)
+            for tick in axs[0].get_xticklabels():
+                tick.set_rotation(55)
             axs[0].set_xlabel('XLabel 0')
             axs[1].set_xlabel('XLabel 1')
             fig.align_xlabels()
@@ -1491,9 +1371,9 @@ default: %(va)s
             _log.debug(' Working on: %s', ax.get_xlabel())
             rowspan = ax.get_subplotspec().rowspan
             pos = ax.xaxis.get_label_position()  # top or bottom
-            # Search through other Axes for label positions that are same as
+            # Search through other axes for label positions that are same as
             # this one and that share the appropriate row number.
-            # Add to a grouper associated with each Axes of siblings.
+            # Add to a grouper associated with each axes of siblings.
             # This list is inspected in `axis.draw` by
             # `axis._update_label_position`.
             for axc in axs:
@@ -1520,20 +1400,19 @@ default: %(va)s
         Parameters
         ----------
         axs : list of `~matplotlib.axes.Axes`
-            Optional list (or `~numpy.ndarray`) of `~matplotlib.axes.Axes`
+            Optional list (or ndarray) of `~matplotlib.axes.Axes`
             to align the ylabels.
             Default is to align all Axes on the figure.
 
         See Also
         --------
         matplotlib.figure.Figure.align_xlabels
-        matplotlib.figure.Figure.align_titles
         matplotlib.figure.Figure.align_labels
 
         Notes
         -----
-        This assumes that all Axes in ``axs`` are from the same `.GridSpec`,
-        so that their `.SubplotSpec` positions correspond to figure positions.
+        This assumes that ``axs`` are from the same `.GridSpec`, so that
+        their `.SubplotSpec` positions correspond to figure positions.
 
         Examples
         --------
@@ -1552,9 +1431,9 @@ default: %(va)s
             _log.debug(' Working on: %s', ax.get_ylabel())
             colspan = ax.get_subplotspec().colspan
             pos = ax.yaxis.get_label_position()  # left or right
-            # Search through other Axes for label positions that are same as
+            # Search through other axes for label positions that are same as
             # this one and that share the appropriate column number.
-            # Add to a list associated with each Axes of siblings.
+            # Add to a list associated with each axes of siblings.
             # This list is inspected in `axis.draw` by
             # `axis._update_label_position`.
             for axc in axs:
@@ -1564,53 +1443,6 @@ default: %(va)s
                             pos == 'right' and colspan.stop == colspanc.stop):
                         # grouper for groups of ylabels to align
                         self._align_label_groups['y'].join(ax, axc)
-
-    def align_titles(self, axs=None):
-        """
-        Align the titles of subplots in the same subplot row if title
-        alignment is being done automatically (i.e. the title position is
-        not manually set).
-
-        Alignment persists for draw events after this is called.
-
-        Parameters
-        ----------
-        axs : list of `~matplotlib.axes.Axes`
-            Optional list of (or ndarray) `~matplotlib.axes.Axes`
-            to align the titles.
-            Default is to align all Axes on the figure.
-
-        See Also
-        --------
-        matplotlib.figure.Figure.align_xlabels
-        matplotlib.figure.Figure.align_ylabels
-        matplotlib.figure.Figure.align_labels
-
-        Notes
-        -----
-        This assumes that all Axes in ``axs`` are from the same `.GridSpec`,
-        so that their `.SubplotSpec` positions correspond to figure positions.
-
-        Examples
-        --------
-        Example with titles::
-
-            fig, axs = plt.subplots(1, 2)
-            axs[0].set_aspect('equal')
-            axs[0].set_title('Title 0')
-            axs[1].set_title('Title 1')
-            fig.align_titles()
-        """
-        if axs is None:
-            axs = self.axes
-        axs = [ax for ax in np.ravel(axs) if ax.get_subplotspec() is not None]
-        for ax in axs:
-            _log.debug(' Working on: %s', ax.get_title())
-            rowspan = ax.get_subplotspec().rowspan
-            for axc in axs:
-                rowspanc = axc.get_subplotspec().rowspan
-                if (rowspan.start == rowspanc.start):
-                    self._align_label_groups['title'].join(ax, axc)
 
     def align_labels(self, axs=None):
         """
@@ -1623,32 +1455,23 @@ default: %(va)s
         Parameters
         ----------
         axs : list of `~matplotlib.axes.Axes`
-            Optional list (or `~numpy.ndarray`) of `~matplotlib.axes.Axes`
+            Optional list (or ndarray) of `~matplotlib.axes.Axes`
             to align the labels.
             Default is to align all Axes on the figure.
 
         See Also
         --------
         matplotlib.figure.Figure.align_xlabels
-        matplotlib.figure.Figure.align_ylabels
-        matplotlib.figure.Figure.align_titles
 
-        Notes
-        -----
-        This assumes that all Axes in ``axs`` are from the same `.GridSpec`,
-        so that their `.SubplotSpec` positions correspond to figure positions.
+        matplotlib.figure.Figure.align_ylabels
         """
         self.align_xlabels(axs=axs)
         self.align_ylabels(axs=axs)
 
     def add_gridspec(self, nrows=1, ncols=1, **kwargs):
         """
-        Low-level API for creating a `.GridSpec` that has this figure as a parent.
-
-        This is a low-level API, allowing you to create a gridspec and
-        subsequently add subplots based on the gridspec. Most users do
-        not need that freedom and should use the higher-level methods
-        `~.Figure.subplots` or `~.Figure.subplot_mosaic`.
+        Return a `.GridSpec` that has this figure as a parent.  This allows
+        complex layout of Axes in the figure.
 
         Parameters
         ----------
@@ -1699,9 +1522,6 @@ default: %(va)s
         the same as a figure, but cannot print itself.
         See :doc:`/gallery/subplots_axes_and_figures/subfigures`.
 
-        .. versionchanged:: 3.10
-            subfigures are now added in row-major order.
-
         Parameters
         ----------
         nrows, ncols : int, default: 1
@@ -1714,9 +1534,8 @@ default: %(va)s
         wspace, hspace : float, default: None
             The amount of width/height reserved for space between subfigures,
             expressed as a fraction of the average subfigure width/height.
-            If not given, the values will be inferred from rcParams if using
-            constrained layout (see `~.ConstrainedLayoutEngine`), or zero if
-            not using a layout engine.
+            If not given, the values will be inferred from a figure or
+            rcParams when necessary.
 
         width_ratios : array-like of length *ncols*, optional
             Defines the relative widths of the columns. Each column gets a
@@ -1731,23 +1550,12 @@ default: %(va)s
         gs = GridSpec(nrows=nrows, ncols=ncols, figure=self,
                       wspace=wspace, hspace=hspace,
                       width_ratios=width_ratios,
-                      height_ratios=height_ratios,
-                      left=0, right=1, bottom=0, top=1)
+                      height_ratios=height_ratios)
 
         sfarr = np.empty((nrows, ncols), dtype=object)
-        for i in range(nrows):
-            for j in range(ncols):
-                sfarr[i, j] = self.add_subfigure(gs[i, j], **kwargs)
-
-        if self.get_layout_engine() is None and (wspace is not None or
-                                                 hspace is not None):
-            # Gridspec wspace and hspace is ignored on subfigure instantiation,
-            # and no space is left.  So need to account for it here if required.
-            bottoms, tops, lefts, rights = gs.get_grid_positions(self)
-            for sfrow, bottom, top in zip(sfarr, bottoms, tops):
-                for sf, left, right in zip(sfrow, lefts, rights):
-                    bbox = Bbox.from_extents(left, bottom, right, top)
-                    sf._redo_transform_rel_fig(bbox=bbox)
+        for i in range(ncols):
+            for j in range(nrows):
+                sfarr[j, i] = self.add_subfigure(gs[j, i], **kwargs)
 
         if squeeze:
             # Discarding unneeded dimensions that equal 1.  If we only have one
@@ -1782,9 +1590,6 @@ default: %(va)s
         """
         sf = SubFigure(self, subplotspec, **kwargs)
         self.subfigs += [sf]
-        sf._remove_method = self.subfigs.remove
-        sf.stale_callback = _stale_figure_callback
-        self.stale = True
         return sf
 
     def sca(self, a):
@@ -1839,8 +1644,9 @@ default: %(va)s
                 return im
         return None
 
-    def _process_projection_requirements(self, *, axes_class=None, polar=False,
-                                         projection=None, **kwargs):
+    def _process_projection_requirements(
+            self, *args, axes_class=None, polar=False, projection=None,
+            **kwargs):
         """
         Handle the args/kwargs to add_axes/add_subplot/gca, returning::
 
@@ -1875,9 +1681,6 @@ default: %(va)s
         return projection_class, kwargs
 
     def get_default_bbox_extra_artists(self):
-        """
-        Return a list of Artists typically used in `.Figure.get_tightbbox`.
-        """
         bbox_artists = [artist for artist in self.get_children()
                         if (artist.get_visible() and artist.get_in_layout())]
         for ax in self.axes:
@@ -1885,7 +1688,7 @@ default: %(va)s
                 bbox_artists.extend(ax.get_default_bbox_extra_artists())
         return bbox_artists
 
-    def get_tightbbox(self, renderer=None, *, bbox_extra_artists=None):
+    def get_tightbbox(self, renderer=None, bbox_extra_artists=None):
         """
         Return a (tight) bounding box of the figure *in inches*.
 
@@ -1913,13 +1716,11 @@ default: %(va)s
         """
 
         if renderer is None:
-            renderer = self.get_figure(root=True)._get_renderer()
+            renderer = self.figure._get_renderer()
 
         bb = []
         if bbox_extra_artists is None:
-            artists = [artist for artist in self.get_children()
-                       if (artist not in self.axes and artist.get_visible()
-                           and artist.get_in_layout())]
+            artists = self.get_default_bbox_extra_artists()
         else:
             artists = bbox_extra_artists
 
@@ -1930,7 +1731,7 @@ default: %(va)s
 
         for ax in self.axes:
             if ax.get_visible():
-                # some Axes don't take the bbox_extra_artists kwarg so we
+                # some axes don't take the bbox_extra_artists kwarg so we
                 # need this conditional....
                 try:
                     bbox = ax.get_tightbbox(
@@ -1959,21 +1760,6 @@ default: %(va)s
         return _bbox
 
     @staticmethod
-    def _norm_per_subplot_kw(per_subplot_kw):
-        expanded = {}
-        for k, v in per_subplot_kw.items():
-            if isinstance(k, tuple):
-                for sub_key in k:
-                    if sub_key in expanded:
-                        raise ValueError(f'The key {sub_key!r} appears multiple times.')
-                    expanded[sub_key] = v
-            else:
-                if k in expanded:
-                    raise ValueError(f'The key {k!r} appears multiple times.')
-                expanded[k] = v
-        return expanded
-
-    @staticmethod
     def _normalize_grid_string(layout):
         if '\n' not in layout:
             # single-line string
@@ -1985,14 +1771,18 @@ default: %(va)s
 
     def subplot_mosaic(self, mosaic, *, sharex=False, sharey=False,
                        width_ratios=None, height_ratios=None,
-                       empty_sentinel='.',
-                       subplot_kw=None, per_subplot_kw=None, gridspec_kw=None):
+                       empty_sentinel='.', subplot_kw=None, gridspec_kw=None):
         """
         Build a layout of Axes based on ASCII art or nested lists.
 
         This is a helper function to build complex GridSpec layouts visually.
 
-        See :ref:`mosaic`
+        .. note::
+
+           This API is provisional and may be revised in the future based on
+           early user feedback.
+
+        See :doc:`/tutorials/provisional/mosaic`
         for an example and full API documentation
 
         Parameters
@@ -2031,17 +1821,11 @@ default: %(va)s
             The string notation allows only single character Axes labels and
             does not support nesting but is very terse.
 
-            The Axes identifiers may be `str` or a non-iterable hashable
-            object (e.g. `tuple` s may not be used).
-
-        sharex, sharey : bool or {'none', 'all', 'row', 'col'}, default: False
-            If True or 'all', the x-axis (*sharex*) or y-axis (*sharey*) will be shared
-            among all subplots. In that case, tick label visibility and axis units
-            behave as for `subplots`. If 'row', Axes that occupy the exact same row span
-            (the same vertical space in the grid) will share an x-axis (or y-axis).
-            If 'col', Axes that occupy the exact same column span (the same horizontal
-            space in the grid) will share an x-axis (or y-axis). If False or 'none',
-            each subplot's x- or y-axis will be independent.
+        sharex, sharey : bool, default: False
+            If True, the x-axis (*sharex*) or y-axis (*sharey*) will be shared
+            among all subplots.  In that case, tick label visibility and axis
+            units behave as for `subplots`.  If False, each subplot's x- or
+            y-axis will be independent.
 
         width_ratios : array-like of length *ncols*, optional
             Defines the relative widths of the columns. Each column gets a
@@ -2059,21 +1843,7 @@ default: %(va)s
 
         subplot_kw : dict, optional
             Dictionary with keywords passed to the `.Figure.add_subplot` call
-            used to create each subplot.  These values may be overridden by
-            values in *per_subplot_kw*.
-
-        per_subplot_kw : dict, optional
-            A dictionary mapping the Axes identifiers or tuples of identifiers
-            to a dictionary of keyword arguments to be passed to the
-            `.Figure.add_subplot` call used to create each subplot.  The values
-            in these dictionaries have precedence over the values in
-            *subplot_kw*.
-
-            If *mosaic* is a string, and thus all keys are single characters,
-            it is possible to use a single string instead of a tuple as keys;
-            i.e. ``"AB"`` is equivalent to ``("A", "B")``.
-
-            .. versionadded:: 3.7
+            used to create each subplot.
 
         gridspec_kw : dict, optional
             Dictionary with keywords passed to the `.GridSpec` constructor used
@@ -2092,14 +1862,12 @@ default: %(va)s
         -------
         dict[label, Axes]
            A dictionary mapping the labels to the Axes objects.  The order of
-           the Axes is left-to-right and top-to-bottom of their position in the
+           the axes is left-to-right and top-to-bottom of their position in the
            total layout.
 
         """
         subplot_kw = subplot_kw or {}
         gridspec_kw = dict(gridspec_kw or {})
-        per_subplot_kw = per_subplot_kw or {}
-
         if height_ratios is not None:
             if 'height_ratios' in gridspec_kw:
                 raise ValueError("'height_ratios' must not be defined both as "
@@ -2114,54 +1882,8 @@ default: %(va)s
         # special-case string input
         if isinstance(mosaic, str):
             mosaic = self._normalize_grid_string(mosaic)
-            per_subplot_kw = {
-                tuple(k): v for k, v in per_subplot_kw.items()
-            }
-
-        per_subplot_kw = self._norm_per_subplot_kw(per_subplot_kw)
-
-        def _validate_share_param(param_name, value):
-            """
-            Validate and normalize the sharex or sharey parameter.
-
-            Parameters
-            ----------
-            param_name : str
-                The name of the parameter being validated (e.g., 'sharex').
-            value : bool or {'all', 'none', 'row', 'col'}
-                The sharing mode requested by the user:
-                - 'row': Axes sharing the exact same row span within the
-                  same GridSpec will share this axis.
-                - 'col': Axes sharing the exact same column span within the
-                  same GridSpec will share this axis.
-                - 'all' or True: All generated axes will share this axis.
-                - 'none' or False: No axes will share this axis.
-
-            Returns
-            -------
-            bool or {'row', 'col'}
-                The normalized sharing mode. 'all' is converted to True,
-                and 'none' is converted to False.
-
-            Raises
-            ------
-            ValueError
-                If the provided value is not a valid sharing mode.
-            """
-            if type(value) is bool:
-                return value
-            if value == "all":
-                return True
-            if value == "none":
-                return False
-            if value in ["row", "col"]:
-                return value
-            raise ValueError(
-                f"{param_name} must be True, False, 'all', 'none', 'row', or 'col'"
-            )
-
-        sharex = _validate_share_param("sharex", sharex)
-        sharey = _validate_share_param("sharey", sharey)
+        # Only accept strict bools to allow a possible future API expansion.
+        _api.check_isinstance(bool, sharex=sharex, sharey=sharey)
 
         def _make_array(inp):
             """
@@ -2169,11 +1891,13 @@ default: %(va)s
 
             We need to have this internal function rather than
             ``np.asarray(..., dtype=object)`` so that a list of lists
-            of lists does not get converted to an array of dimension > 2.
+            of lists does not get converted to an array of dimension >
+            2
 
             Returns
             -------
             2D object array
+
             """
             r0, *rest = inp
             if isinstance(r0, str):
@@ -2199,13 +1923,13 @@ default: %(va)s
 
             Parameters
             ----------
-            mosaic : 2D object array
+            mosaic : 2D numpy object array
 
             Returns
             -------
             unique_ids : tuple
                 The unique non-sub mosaic entries in this mosaic
-            nested : dict[tuple[int, int], 2D object array]
+            nested : dict[tuple[int, int]], 2D object array
             """
             # make sure we preserve the user supplied order
             unique_ids = cbook._OrderedSet()
@@ -2229,7 +1953,7 @@ default: %(va)s
             ----------
             gs : GridSpec
             mosaic : 2D object array
-                The input converted to a 2D array for this level.
+                The input converted to a 2D numpy array for this level.
             unique_ids : tuple
                 The identified scalar labels at this level of nesting.
             nested : dict[tuple[int, int]], 2D object array
@@ -2242,7 +1966,7 @@ default: %(va)s
             """
             output = dict()
 
-            # we need to merge together the Axes at this level and the Axes
+            # we need to merge together the Axes at this level and the axes
             # in the (recursively) nested sub-mosaics so that we can add
             # them to the figure in the "natural" order if you were to
             # ravel in c-order all of the Axes that will be created
@@ -2254,9 +1978,9 @@ default: %(va)s
             # go through the unique keys,
             for name in unique_ids:
                 # sort out where each axes starts/ends
-                index = np.argwhere(mosaic == name)
-                start_row, start_col = np.min(index, axis=0)
-                end_row, end_col = np.max(index, axis=0) + 1
+                indx = np.argwhere(mosaic == name)
+                start_row, start_col = np.min(indx, axis=0)
+                end_row, end_col = np.max(indx, axis=0) + 1
                 # and construct the slice object
                 slc = (slice(start_row, end_row), slice(start_col, end_col))
                 # some light error checking
@@ -2269,7 +1993,7 @@ default: %(va)s
                 this_level[(start_row, start_col)] = (name, slc, 'axes')
 
             # do the same thing for the nested mosaics (simpler because these
-            # cannot be spans yet!)
+            # can not be spans yet!)
             for (j, k), nested_mosaic in nested.items():
                 this_level[(j, k)] = (None, nested_mosaic, 'nested')
 
@@ -2282,16 +2006,12 @@ default: %(va)s
                 # element is an Axes or a nested mosaic.
                 if method == 'axes':
                     slc = arg
-                    # add a single Axes
+                    # add a single axes
                     if name in output:
                         raise ValueError(f"There are duplicate keys {name} "
                                          f"in the layout\n{mosaic!r}")
                     ax = self.add_subplot(
-                        gs[slc], **{
-                            'label': str(name),
-                            **subplot_kw,
-                            **per_subplot_kw.get(name, {})
-                        }
+                        gs[slc], **{'label': str(name), **subplot_kw}
                     )
                     output[name] = ax
                 elif method == 'nested':
@@ -2319,122 +2039,19 @@ default: %(va)s
         mosaic = _make_array(mosaic)
         rows, cols = mosaic.shape
         gs = self.add_gridspec(rows, cols, **gridspec_kw)
-        ax_dict = _do_layout(gs, mosaic, *_identify_keys_and_nested(mosaic))
-
-        def _apply_sharing(ax_dict, share_val, axis_name):
-            """
-            Apply axis sharing and manage tick label visibility for a generated
-            mosaic of Axes.
-
-            This function groups Axes based on their GridSpec layout spans and the
-            requested sharing mode. It binds the specified axis (`x` or `y`) within
-            each group.
-
-            Within each group all inner tick labels and offset texts are deactivated
-            except for the outermost Axes.
-
-            Parameters
-            ----------
-            ax_dict : dict[label, Axes]
-                A flat dictionary mapping user-defined string labels to all Axes
-                objects created in the layout.
-            share_val : bool or {'all', 'none', 'row', 'col'}
-                The requested sharing mode to apply:
-                - `True` or 'all': Shares the axis across all Axes in the mosaic.
-                - `'row'`: Groups and shares the axis for Axes occupying the
-                  exact same row span within the same GridSpec.
-                - `'col'`: Groups and shares the axis for Axes occupying the
-                  exact same column span within the same GridSpec.
-                - `False` or 'none': No sharing is applied, and the function
-                  exits early.
-            axis_name : {'x', 'y'}
-                The specific axis to apply the sharing and visibility rules to.
-            """
-            # Safely handle both False and "none" as a complete exit
-            if share_val is False or share_val == "none":
-                return
-
-            # Group the axes based on their spans
-            groups = {}
-            for ax in ax_dict.values():
-                span = ax.get_subplotspec()
-                grid = span.get_gridspec()
-
-                # Safely handle both True and "all"
-                if share_val is True or share_val == "all":
-                    groups.setdefault("all", []).append(ax)
-                elif share_val == "row":
-                    groups.setdefault(
-                        (grid, span.rowspan.start, span.rowspan.stop),
-                        []
-                    ).append(ax)
-                elif share_val == "col":
-                    groups.setdefault(
-                        (grid, span.colspan.start, span.colspan.stop),
-                        []
-                    ).append(ax)
-
-            # Bind the groups together
-            for group in groups.values():
-                if len(group) > 1:
-                    parent = group[0]
-                    for child_ax in group[1:]:
-                        if axis_name == 'x':
-                            child_ax.sharex(parent)
-                        else:
-                            child_ax.sharey(parent)
-
-                # Handle tick label visibility per isolated group
-                # using physical coordinates
-                if axis_name == 'x':
-                    bottom_edge = min(
-                        ax.get_subplotspec().get_position(self).ymin for ax in group
-                    )
-                    top_edge = max(
-                        ax.get_subplotspec().get_position(self).ymax for ax in group
-                    )
-
-                    for ax in group:
-                        pos = ax.get_subplotspec().get_position(self)
-                        # Detect outer edges using physical coordinates for Mosaic
-                        is_bottom = pos.ymin <= bottom_edge + 1e-5
-                        is_top = pos.ymax >= top_edge - 1e-5
-
-                        # Applying the logic used by standard GridSpecs
-                        if isinstance(ax.patch, Rectangle):
-                            ax._apply_label_outer_xaxis_config(
-                                is_bottom=is_bottom, is_top=is_top
-                            )
-
-                else:
-                    left_edge = min(
-                        ax.get_subplotspec().get_position(self).xmin for ax in group
-                    )
-                    right_edge = max(
-                        ax.get_subplotspec().get_position(self).xmax for ax in group
-                    )
-
-                    for ax in group:
-                        pos = ax.get_subplotspec().get_position(self)
-                        # Detect outer edges using physical coordinates for Mosaic
-                        is_left = pos.xmin <= left_edge + 1e-5
-                        is_right = pos.xmax >= right_edge - 1e-5
-
-                        # Applying the logic used by standard GridSpecs
-                        if isinstance(ax.patch, Rectangle):
-                            ax._apply_label_outer_yaxis_config(
-                                is_left=is_left, is_right=is_right
-                            )
-
-        _apply_sharing(ax_dict, sharex, 'x')
-        _apply_sharing(ax_dict, sharey, 'y')
-
-        if extra := set(per_subplot_kw) - set(ax_dict):
-            raise ValueError(
-                f"The keys {extra} are in *per_subplot_kw* "
-                "but not in the mosaic."
-            )
-        return ax_dict
+        ret = _do_layout(gs, mosaic, *_identify_keys_and_nested(mosaic))
+        ax0 = next(iter(ret.values()))
+        for ax in ret.values():
+            if sharex:
+                ax.sharex(ax0)
+                ax._label_outer_xaxis(check_patch=True)
+            if sharey:
+                ax.sharey(ax0)
+                ax._label_outer_yaxis(check_patch=True)
+        for k, ax in ret.items():
+            if isinstance(k, str):
+                ax.set_label(k)
+        return ret
 
     def _set_artist_props(self, a):
         if a != self:
@@ -2448,7 +2065,6 @@ class SubFigure(FigureBase):
     """
     Logical figure that can be placed inside a figure.
 
-    See :ref:`figure-api-subfigure` for an index of methods on this class.
     Typically instantiated using `.Figure.add_subfigure` or
     `.SubFigure.add_subfigure`, or `.SubFigure.subfigures`.  A subfigure has
     the same methods as a figure except for those particularly tied to the size
@@ -2462,6 +2078,10 @@ class SubFigure(FigureBase):
 
     See :doc:`/gallery/subplots_axes_and_figures/subfigures`
     """
+    callbacks = _api.deprecated(
+            "3.6", alternative=("the 'resize_event' signal in "
+                                "Figure.canvas.callbacks")
+            )(property(lambda self: self._fig_callbacks))
 
     def __init__(self, parent, subplotspec, *,
                  facecolor=None,
@@ -2480,8 +2100,8 @@ class SubFigure(FigureBase):
             Defines the region in a parent gridspec where the subfigure will
             be placed.
 
-        facecolor : default: ``"none"``
-            The figure patch face color; transparent by default.
+        facecolor : default: :rc:`figure.facecolor`
+            The figure patch face color.
 
         edgecolor : default: :rc:`figure.edgecolor`
             The figure patch edge color.
@@ -2501,21 +2121,25 @@ class SubFigure(FigureBase):
         """
         super().__init__(**kwargs)
         if facecolor is None:
-            facecolor = "none"
-        edgecolor = mpl._val_or_rc(edgecolor, 'figure.edgecolor')
-        frameon = mpl._val_or_rc(frameon, 'figure.frameon')
+            facecolor = mpl.rcParams['figure.facecolor']
+        if edgecolor is None:
+            edgecolor = mpl.rcParams['figure.edgecolor']
+        if frameon is None:
+            frameon = mpl.rcParams['figure.frameon']
 
         self._subplotspec = subplotspec
         self._parent = parent
-        self._root_figure = parent._root_figure
+        self.figure = parent.figure
+        self._fig_callbacks = parent._fig_callbacks
 
         # subfigures use the parent axstack
         self._axstack = parent._axstack
         self.subplotpars = parent.subplotpars
         self.dpi_scale_trans = parent.dpi_scale_trans
         self._axobservers = parent._axobservers
+        self.canvas = parent.canvas
         self.transFigure = parent.transFigure
-        self.bbox_relative = Bbox.null()
+        self.bbox_relative = None
         self._redo_transform_rel_fig()
         self.figbbox = self._parent.figbbox
         self.bbox = TransformedBbox(self.bbox_relative,
@@ -2529,10 +2153,6 @@ class SubFigure(FigureBase):
             in_layout=False, transform=self.transSubfigure)
         self._set_artist_props(self.patch)
         self.patch.set_antialiased(False)
-
-    @property
-    def canvas(self):
-        return self._parent.canvas
 
     @property
     def dpi(self):
@@ -2584,14 +2204,17 @@ class SubFigure(FigureBase):
         dy = hr[self._subplotspec.rowspan].sum() / hr.sum()
         x0 = wr[:self._subplotspec.colspan.start].sum() / wr.sum()
         y0 = 1 - hr[:self._subplotspec.rowspan.stop].sum() / hr.sum()
-        self.bbox_relative.p0 = (x0, y0)
-        self.bbox_relative.p1 = (x0 + dx, y0 + dy)
+        if self.bbox_relative is None:
+            self.bbox_relative = Bbox.from_bounds(x0, y0, dx, dy)
+        else:
+            self.bbox_relative.p0 = (x0, y0)
+            self.bbox_relative.p1 = (x0 + dx, y0 + dy)
 
     def get_constrained_layout(self):
         """
         Return whether constrained layout is being used.
 
-        See :ref:`constrainedlayout_guide`.
+        See :doc:`/tutorials/intermediate/constrainedlayout_guide`.
         """
         return self._parent.get_constrained_layout()
 
@@ -2602,7 +2225,7 @@ class SubFigure(FigureBase):
         Returns a list of ``w_pad, h_pad`` in inches and
         ``wspace`` and ``hspace`` as fractions of the subplot.
 
-        See :ref:`constrainedlayout_guide`.
+        See :doc:`/tutorials/intermediate/constrainedlayout_guide`.
 
         Parameters
         ----------
@@ -2644,7 +2267,9 @@ class SubFigure(FigureBase):
             renderer.open_group('subfigure', gid=self.get_gid())
             self.patch.draw(renderer)
             mimage._draw_list_compositing_images(
-                renderer, self, artists, self.get_figure(root=True).suppressComposite)
+                renderer, self, artists, self.figure.suppressComposite)
+            for sfig in self.subfigs:
+                sfig.draw(renderer)
             renderer.close_group('subfigure')
 
         finally:
@@ -2656,8 +2281,6 @@ class Figure(FigureBase):
     """
     The top level container for all the plot elements.
 
-    See `matplotlib.figure` for an index of class methods.
-
     Attributes
     ----------
     patch
@@ -2668,18 +2291,12 @@ class Figure(FigureBase):
         depending on the renderer option_image_nocomposite function.  If
         *suppressComposite* is a boolean, this will override the renderer.
     """
-
-    # we want to cache the fonts and mathtext at a global level so that when
-    # multiple figures are created we can reuse them.  This helps with a bug on
-    # windows where the creation of too many figures leads to too many open
-    # file handles and improves the performance of parsing mathtext.  However,
-    # these global caches are not thread safe.  The solution here is to let the
-    # Figure acquire a shared lock at the start of the draw, and release it when it
-    # is done.  This allows multiple renderers to share the cached fonts and
-    # parsed text, but only one figure can draw at a time and so the font cache
-    # and mathtext cache are used by only one renderer at a time.
-
-    _render_lock = threading.RLock()
+    # Remove the self._fig_callbacks properties on figure and subfigure
+    # after the deprecation expires.
+    callbacks = _api.deprecated(
+        "3.6", alternative=("the 'resize_event' signal in "
+                            "Figure.canvas.callbacks")
+        )(property(lambda self: self._fig_callbacks))
 
     def __str__(self):
         return "Figure(%gx%g)" % tuple(self.bbox.size)
@@ -2691,10 +2308,10 @@ class Figure(FigureBase):
             naxes=len(self.axes),
         )
 
+    @_api.make_keyword_only("3.6", "facecolor")
     def __init__(self,
                  figsize=None,
                  dpi=None,
-                 *,
                  facecolor=None,
                  edgecolor=None,
                  linewidth=0.0,
@@ -2702,22 +2319,15 @@ class Figure(FigureBase):
                  subplotpars=None,  # rc figure.subplot.*
                  tight_layout=None,  # rc figure.autolayout
                  constrained_layout=None,  # rc figure.constrained_layout.use
+                 *,
                  layout=None,
                  **kwargs
                  ):
         """
         Parameters
         ----------
-        figsize : (float, float) or (float, float, str), default: :rc:`figure.figsize`
-            The figure dimensions. This can be
-
-            - a tuple ``(width, height, unit)``, where *unit* is one of "in" (inch),
-              "cm" (centimenter), "mm" (millimeter), "px" (pixel).
-            - a tuple ``(width, height)``, which is interpreted in inches, i.e. as
-              ``(width, height, "in")``.
-
-            One of *width* or *height* may be ``None``; the respective value is
-            taken from :rc:`figure.figsize`.
+        figsize : 2-tuple of floats, default: :rc:`figure.figsize`
+            Figure dimension ``(width, height)`` in inches.
 
         dpi : float, default: :rc:`figure.dpi`
             Dots per inch.
@@ -2735,7 +2345,7 @@ class Figure(FigureBase):
         frameon : bool, default: :rc:`figure.frameon`
             If ``False``, suppress drawing the figure background patch.
 
-        subplotpars : `~matplotlib.gridspec.SubplotParams`
+        subplotpars : `SubplotParams`
             Subplot parameters. If not given, the default subplot
             parameters :rc:`figure.subplot.*` are used.
 
@@ -2756,29 +2366,27 @@ class Figure(FigureBase):
                 The use of this parameter is discouraged. Please use
                 ``layout='constrained'`` instead.
 
-        layout : {'constrained', 'compressed', 'tight', 'none', `.LayoutEngine`, \
-None}, default: None
+        layout : {'constrained', 'compressed', 'tight', `.LayoutEngine`, None}
             The layout mechanism for positioning of plot elements to avoid
             overlapping Axes decorations (labels, ticks, etc). Note that
             layout managers can have significant performance penalties.
+            Defaults to *None*.
 
-            - 'constrained': The constrained layout solver adjusts Axes sizes
-              to avoid overlapping Axes decorations.  Can handle complex plot
-              layouts and colorbars, and is thus recommended.
+            - 'constrained': The constrained layout solver adjusts axes sizes
+               to avoid overlapping axes decorations.  Can handle complex plot
+               layouts and colorbars, and is thus recommended.
 
-              See :ref:`constrainedlayout_guide` for examples.
+              See :doc:`/tutorials/intermediate/constrainedlayout_guide`
+              for examples.
 
             - 'compressed': uses the same algorithm as 'constrained', but
               removes extra space between fixed-aspect-ratio Axes.  Best for
-              simple grids of Axes.
+              simple grids of axes.
 
             - 'tight': Use the tight layout mechanism. This is a relatively
               simple algorithm that adjusts the subplot parameters so that
-              decorations do not overlap.
-
-              See :ref:`tight_layout_guide` for examples.
-
-            - 'none': Do not use a layout engine.
+              decorations do not overlap. See `.Figure.set_tight_layout` for
+              further details.
 
             - A `.LayoutEngine` instance. Builtin layout classes are
               `.ConstrainedLayoutEngine` and `.TightLayoutEngine`, more easily
@@ -2796,7 +2404,6 @@ None}, default: None
             %(Figure:kwdoc)s
         """
         super().__init__(**kwargs)
-        self._root_figure = self
         self._layout_engine = None
 
         if layout is not None:
@@ -2829,6 +2436,7 @@ None}, default: None
             # everything is None, so use default:
             self.set_layout_engine(layout=layout)
 
+        self._fig_callbacks = cbook.CallbackRegistry(signals=["dpi_changed"])
         # Callbacks traditionally associated with the canvas (and exposed with
         # a proxy property), but that actually need to be on the figure for
         # pickling.
@@ -2847,13 +2455,16 @@ None}, default: None
         self._button_pick_id = connect('button_press_event', self.pick)
         self._scroll_pick_id = connect('scroll_event', self.pick)
 
-        figsize = mpl._val_or_rc(figsize, 'figure.figsize')
-        dpi = mpl._val_or_rc(dpi, 'figure.dpi')
-        facecolor = mpl._val_or_rc(facecolor, 'figure.facecolor')
-        edgecolor = mpl._val_or_rc(edgecolor, 'figure.edgecolor')
-        frameon = mpl._val_or_rc(frameon, 'figure.frameon')
-
-        figsize = _parse_figsize(figsize, dpi)
+        if figsize is None:
+            figsize = mpl.rcParams['figure.figsize']
+        if dpi is None:
+            dpi = mpl.rcParams['figure.dpi']
+        if facecolor is None:
+            facecolor = mpl.rcParams['figure.facecolor']
+        if edgecolor is None:
+            edgecolor = mpl.rcParams['figure.edgecolor']
+        if frameon is None:
+            frameon = mpl.rcParams['figure.frameon']
 
         if not np.isfinite(figsize).all() or (np.array(figsize) < 0).any():
             raise ValueError('figure size must be positive finite not '
@@ -2876,14 +2487,14 @@ None}, default: None
         self._set_artist_props(self.patch)
         self.patch.set_antialiased(False)
 
-        self._set_base_canvas()
+        FigureCanvasBase(self)  # Set self.canvas.
 
         if subplotpars is None:
             subplotpars = SubplotParams()
 
         self.subplotpars = subplotpars
 
-        self._axstack = _AxesStack()  # track all figure Axes and current Axes
+        self._axstack = _AxesStack()  # track all figure axes and current axes
         self.clear()
 
     def pick(self, mouseevent):
@@ -2915,7 +2526,8 @@ None}, default: None
 
         Parameters
         ----------
-        layout : {'constrained', 'compressed', 'tight', 'none', `.LayoutEngine`, None}
+        layout: {'constrained', 'compressed', 'tight', 'none'} or \
+`LayoutEngine` or None
 
             - 'constrained' will use `~.ConstrainedLayoutEngine`
             - 'compressed' will also use `~.ConstrainedLayoutEngine`, but with
@@ -2923,8 +2535,6 @@ None}, default: None
               ratio Axes.
             - 'tight' uses `~.TightLayoutEngine`
             - 'none' removes layout engine.
-
-            If a `.LayoutEngine` instance, that instance will be used.
 
             If `None`, the behavior is controlled by :rc:`figure.autolayout`
             (which if `True` behaves as if 'tight' was passed) and
@@ -2935,7 +2545,7 @@ None}, default: None
             Users and libraries can define their own layout engines and pass
             the instance directly as well.
 
-        **kwargs
+        kwargs: dict
             The keyword arguments are passed to the layout engine to set things
             like padding and margin sizes.  Only used if *layout* is a string.
 
@@ -3000,29 +2610,22 @@ None}, default: None
 
         .. warning::
 
-            This does not manage a GUI event loop. Consequently, the figure
+            This does not manage an GUI event loop. Consequently, the figure
             may only be shown briefly or not shown at all if you or your
             environment are not managing an event loop.
 
-            Use cases for `.Figure.show` include running this from a GUI
-            application (where there is persistently an event loop running) or
-            from a shell, like IPython, that install an input hook to allow the
-            interactive shell to accept input while the figure is also being
-            shown and interactive.  Some, but not all, GUI toolkits will
-            register an input hook on import.  See :ref:`cp_integration` for
-            more details.
+            Proper use cases for `.Figure.show` include running this from a
+            GUI application or an IPython shell.
 
-            If you're in a shell without input hook integration or executing a
-            python script, you should use `matplotlib.pyplot.show` with
-            ``block=True`` instead, which takes care of starting and running
-            the event loop for you.
+            If you're running a pure python shell or executing a non-GUI
+            python script, you should use `matplotlib.pyplot.show` instead,
+            which takes care of managing the event loop for you.
 
         Parameters
         ----------
         warn : bool, default: True
             If ``True`` and we are not running headless (i.e. on Linux with an
             unset DISPLAY), issue warning when called on a non-GUI backend.
-
         """
         if self.canvas.manager is None:
             raise AttributeError(
@@ -3050,36 +2653,6 @@ None}, default: None
 
     get_axes = axes.fget
 
-    @property
-    def number(self):
-        """The figure id, used to identify figures in `.pyplot`."""
-        # Historically, pyplot dynamically added a number attribute to figure.
-        # However, this number must stay in sync with the figure manager.
-        # AFAICS overwriting the number attribute does not have the desired
-        # effect for pyplot. But there are some repos in GitHub that do change
-        # number. So let's take it slow and properly migrate away from writing.
-        #
-        # Making the dynamic attribute private and wrapping it in a property
-        # allows to maintain current behavior and deprecate write-access.
-        #
-        # When the deprecation expires, there's no need for duplicate state
-        # anymore and the private _number attribute can be replaced by
-        # `self.canvas.manager.num` if that exists and None otherwise.
-        if hasattr(self, '_number'):
-            return self._number
-        else:
-            raise AttributeError(
-                "'Figure' object has no attribute 'number'. In the future this"
-                "will change to returning 'None' instead.")
-
-    @number.setter
-    def number(self, num):
-        _api.warn_deprecated(
-            "3.10",
-            message="Changing 'Figure.number' is deprecated since %(since)s and "
-                    "will raise an error starting %(removal)s")
-        self._number = num
-
     def _get_renderer(self):
         if hasattr(self.canvas, 'get_renderer'):
             return self.canvas.get_renderer()
@@ -3105,38 +2678,45 @@ None}, default: None
         self.dpi_scale_trans.clear().scale(dpi)
         w, h = self.get_size_inches()
         self.set_size_inches(w, h, forward=forward)
+        self._fig_callbacks.process('dpi_changed', self)
 
     dpi = property(_get_dpi, _set_dpi, doc="The resolution in dots per inch.")
 
     def get_tight_layout(self):
-        """Return whether `.Figure.tight_layout` is called when drawing."""
+        """Return whether `.tight_layout` is called when drawing."""
         return isinstance(self.get_layout_engine(), TightLayoutEngine)
 
     @_api.deprecated("3.6", alternative="set_layout_engine",
                      pending=True)
     def set_tight_layout(self, tight):
         """
-        Set whether and how `.Figure.tight_layout` is called when drawing.
+        [*Discouraged*] Set whether and how `.tight_layout` is called when
+        drawing.
+
+        .. admonition:: Discouraged
+
+            This method is discouraged in favor of `~.set_layout_engine`.
 
         Parameters
         ----------
         tight : bool or dict with keys "pad", "w_pad", "h_pad", "rect" or None
-            If a bool, sets whether to call `.Figure.tight_layout` upon drawing.
+            If a bool, sets whether to call `.tight_layout` upon drawing.
             If ``None``, use :rc:`figure.autolayout` instead.
-            If a dict, pass it as kwargs to `.Figure.tight_layout`, overriding the
+            If a dict, pass it as kwargs to `.tight_layout`, overriding the
             default paddings.
         """
-        tight = mpl._val_or_rc(tight, 'figure.autolayout')
-        _tight = 'tight' if bool(tight) else 'none'
+        if tight is None:
+            tight = mpl.rcParams['figure.autolayout']
         _tight_parameters = tight if isinstance(tight, dict) else {}
-        self.set_layout_engine(_tight, **_tight_parameters)
+        if bool(tight):
+            self.set_layout_engine(TightLayoutEngine(**_tight_parameters))
         self.stale = True
 
     def get_constrained_layout(self):
         """
         Return whether constrained layout is being used.
 
-        See :ref:`constrainedlayout_guide`.
+        See :doc:`/tutorials/intermediate/constrainedlayout_guide`.
         """
         return isinstance(self.get_layout_engine(), ConstrainedLayoutEngine)
 
@@ -3144,7 +2724,8 @@ None}, default: None
                      pending=True)
     def set_constrained_layout(self, constrained):
         """
-        Set whether ``constrained_layout`` is used upon drawing.
+        [*Discouraged*] Set whether ``constrained_layout`` is used upon
+        drawing.
 
         If None, :rc:`figure.constrained_layout.use` value will be used.
 
@@ -3153,14 +2734,20 @@ None}, default: None
         overridden.  These pads are in inches and default to 3.0/72.0.
         ``w_pad`` is the width padding and ``h_pad`` is the height padding.
 
+        .. admonition:: Discouraged
+
+            This method is discouraged in favor of `~.set_layout_engine`.
+
         Parameters
         ----------
         constrained : bool or dict or None
         """
-        constrained = mpl._val_or_rc(constrained, 'figure.constrained_layout.use')
-        _constrained = 'constrained' if bool(constrained) else 'none'
+        if constrained is None:
+            constrained = mpl.rcParams['figure.constrained_layout.use']
+        _constrained = bool(constrained)
         _parameters = constrained if isinstance(constrained, dict) else {}
-        self.set_layout_engine(_constrained, **_parameters)
+        if _constrained:
+            self.set_layout_engine(ConstrainedLayoutEngine(**_parameters))
         self.stale = True
 
     @_api.deprecated(
@@ -3173,7 +2760,7 @@ None}, default: None
         Tip: The parameters can be passed from a dictionary by using
         ``fig.set_constrained_layout(**pad_dict)``.
 
-        See :ref:`constrainedlayout_guide`.
+        See :doc:`/tutorials/intermediate/constrainedlayout_guide`.
 
         Parameters
         ----------
@@ -3207,7 +2794,7 @@ None}, default: None
         ``wspace`` and ``hspace`` as fractions of the subplot.
         All values are None if ``constrained_layout`` is not used.
 
-        See :ref:`constrainedlayout_guide`.
+        See :doc:`/tutorials/intermediate/constrainedlayout_guide`.
 
         Parameters
         ----------
@@ -3216,7 +2803,7 @@ None}, default: None
         """
         if not isinstance(self.get_layout_engine(), ConstrainedLayoutEngine):
             return None, None, None, None
-        info = self.get_layout_engine().get()
+        info = self.get_layout_engine().get_info()
         w_pad = info['w_pad']
         h_pad = info['h_pad']
         wspace = info['wspace']
@@ -3230,18 +2817,6 @@ None}, default: None
 
         return w_pad, h_pad, wspace, hspace
 
-    def _set_base_canvas(self):
-        """
-        Initialize self.canvas with a FigureCanvasBase instance.
-
-        This is used upon initialization of the Figure, but also
-        to reset the canvas when decoupling from pyplot.
-        """
-        FigureCanvasBase(self)  # Set self.canvas as a side-effect
-        # undo any high-dpi scaling
-        if self._dpi != self._original_dpi:
-            self.dpi = self._original_dpi
-
     def set_canvas(self, canvas):
         """
         Set the canvas that contains the figure
@@ -3254,8 +2829,7 @@ None}, default: None
 
     @_docstring.interpd
     def figimage(self, X, xo=0, yo=0, alpha=None, norm=None, cmap=None,
-                 vmin=None, vmax=None, origin=None, resize=False, *,
-                 colorizer=None, **kwargs):
+                 vmin=None, vmax=None, origin=None, resize=False, **kwargs):
         """
         Add a non-resampled image to the figure.
 
@@ -3293,14 +2867,10 @@ None}, default: None
 
         origin : {'upper', 'lower'}, default: :rc:`image.origin`
             Indicates where the [0, 0] index of the array is in the upper left
-            or lower left corner of the Axes.
+            or lower left corner of the axes.
 
         resize : bool
             If *True*, resize the figure to match the given image size.
-
-        %(colorizer_doc)s
-
-            This parameter is ignored if *X* is RGB(A).
 
         Returns
         -------
@@ -3335,7 +2905,6 @@ None}, default: None
             self.set_size_inches(figsize, forward=True)
 
         im = mimage.FigureImage(self, cmap=cmap, norm=norm,
-                                colorizer=colorizer,
                                 offsetx=xo, offsety=yo,
                                 origin=origin, **kwargs)
         im.stale_callback = _stale_figure_callback
@@ -3343,10 +2912,9 @@ None}, default: None
         im.set_array(X)
         im.set_alpha(alpha)
         if norm is None:
-            im._check_exclusionary_keywords(colorizer, vmin=vmin, vmax=vmax)
             im.set_clim(vmin, vmax)
-        self._children.append(im)
-        im._remove_method = self._children.remove
+        self.images.append(im)
+        im._remove_method = self.images.remove
         self.stale = True
         return im
 
@@ -3382,10 +2950,6 @@ None}, default: None
         """
         if h is None:  # Got called with a single pair as argument.
             w, h = w
-        if w is None or h is None:
-            raise ValueError(
-                "Figure.set_size_inches does not accept None; provide both "
-                "width and height explicitly")
         size = np.array([w, h])
         if not np.isfinite(size).all() or (size < 0).any():
             raise ValueError(f'figure size must be positive finite not {size}')
@@ -3487,30 +3051,33 @@ None}, default: None
     @allow_rasterization
     def draw(self, renderer):
         # docstring inherited
+
+        # draw the figure bounding box, perhaps none for white figure
         if not self.get_visible():
             return
 
-        with self._render_lock:
+        artists = self._get_draw_artists(renderer)
+        try:
+            renderer.open_group('figure', gid=self.get_gid())
+            if self.axes and self.get_layout_engine() is not None:
+                try:
+                    self.get_layout_engine().execute(self)
+                except ValueError:
+                    pass
+                    # ValueError can occur when resizing a window.
 
-            artists = self._get_draw_artists(renderer)
-            try:
-                renderer.open_group('figure', gid=self.get_gid())
-                if self.axes and self.get_layout_engine() is not None:
-                    try:
-                        self.get_layout_engine().execute(self)
-                    except ValueError:
-                        pass
-                        # ValueError can occur when resizing a window.
+            self.patch.draw(renderer)
+            mimage._draw_list_compositing_images(
+                renderer, self, artists, self.suppressComposite)
 
-                self.patch.draw(renderer)
-                mimage._draw_list_compositing_images(
-                    renderer, self, artists, self.suppressComposite)
+            for sfig in self.subfigs:
+                sfig.draw(renderer)
 
-                renderer.close_group('figure')
-            finally:
-                self.stale = False
+            renderer.close_group('figure')
+        finally:
+            self.stale = False
 
-            DrawEvent("draw_event", self.canvas, renderer)._process()
+        DrawEvent("draw_event", self.canvas, renderer)._process()
 
     def draw_without_rendering(self):
         """
@@ -3554,14 +3121,13 @@ None}, default: None
         if version != mpl.__version__:
             _api.warn_external(
                 f"This figure was saved with matplotlib version {version} and "
-                f"loaded with {mpl.__version__} so may not function correctly."
-            )
+                f"is unlikely to function correctly.")
+
         self.__dict__ = state
 
         # re-initialise some of the unstored state information
-        self._set_base_canvas()
-        # force the bounding boxes to respect current dpi
-        self.dpi_scale_trans.clear().scale(self._dpi)
+        FigureCanvasBase(self)  # Set self.canvas.
+
         if restore_to_pylab:
             # lazy import to avoid circularity
             import matplotlib.pyplot as plt
@@ -3583,14 +3149,14 @@ None}, default: None
 
     def savefig(self, fname, *, transparent=None, **kwargs):
         """
-        Save the current figure as an image or vector graphic to a file.
+        Save the current figure.
 
         Call signature::
 
-          savefig(fname, *, transparent=None, dpi='figure', format=None,
-                  metadata=None, bbox_inches=None, pad_inches=0.1,
-                  facecolor='auto', edgecolor='auto', backend=None,
-                  **kwargs
+          savefig(fname, *, dpi='figure', format=None, metadata=None,
+                  bbox_inches=None, pad_inches=0.1,
+                  facecolor='auto', edgecolor='auto',
+                  backend=None, **kwargs
                  )
 
         The available output formats depend on the backend being used.
@@ -3615,22 +3181,6 @@ None}, default: None
 
         Other Parameters
         ----------------
-        transparent : bool, default: :rc:`savefig.transparent`
-            If *True*, the Axes patches will all be transparent; the
-            Figure patch will also be transparent unless *facecolor*
-            and/or *edgecolor* are specified via kwargs.
-
-            If *False* has no effect and the color of the Axes and
-            Figure patches are unchanged (unless the Figure patch
-            is specified via the *facecolor* and/or *edgecolor* keyword
-            arguments in which case those colors are used).
-
-            The transparency of these patches will be restored to their
-            original values upon exit of this function.
-
-            This is useful, for example, for displaying
-            a plot on top of a colored background on a web page.
-
         dpi : float or 'figure', default: :rc:`savefig.dpi`
             The resolution in dots per inch.  If 'figure', use the figure's
             dpi value.
@@ -3651,26 +3201,18 @@ None}, default: None
               `~.FigureCanvasSVG.print_svg`.
             - 'eps' and 'ps' with PS backend: Only 'Creator' is supported.
 
-            Not supported for 'pgf', 'raw', and 'rgba' as those formats do not support
-            embedding metadata.
-            Does not currently support 'jpg', 'tiff', or 'webp', but may include
-            embedding EXIF metadata in the future.
-
         bbox_inches : str or `.Bbox`, default: :rc:`savefig.bbox`
             Bounding box in inches: only the given portion of the figure is
             saved.  If 'tight', try to figure out the tight bbox of the figure.
 
-        pad_inches : float or 'layout', default: :rc:`savefig.pad_inches`
-            Amount of padding in inches around the figure when bbox_inches is
-            'tight'. If 'layout' use the padding from the constrained or
-            compressed layout engine; ignored if one of those engines is not in
-            use.
+        pad_inches : float, default: :rc:`savefig.pad_inches`
+            Amount of padding around the figure when bbox_inches is 'tight'.
 
-        facecolor : :mpltype:`color` or 'auto', default: :rc:`savefig.facecolor`
+        facecolor : color or 'auto', default: :rc:`savefig.facecolor`
             The facecolor of the figure.  If 'auto', use the current figure
             facecolor.
 
-        edgecolor : :mpltype:`color` or 'auto', default: :rc:`savefig.edgecolor`
+        edgecolor : color or 'auto', default: :rc:`savefig.edgecolor`
             The edgecolor of the figure.  If 'auto', use the current figure
             edgecolor.
 
@@ -3690,6 +3232,22 @@ None}, default: None
             'a10', 'b0' through 'b10'. Only supported for postscript
             output.
 
+        transparent : bool
+            If *True*, the Axes patches will all be transparent; the
+            Figure patch will also be transparent unless *facecolor*
+            and/or *edgecolor* are specified via kwargs.
+
+            If *False* has no effect and the color of the Axes and
+            Figure patches are unchanged (unless the Figure patch
+            is specified via the *facecolor* and/or *edgecolor* keyword
+            arguments in which case those colors are used).
+
+            The transparency of these patches will be restored to their
+            original values upon exit of this function.
+
+            This is useful, for example, for displaying
+            a plot on top of a colored background on a web page.
+
         bbox_extra_artists : list of `~matplotlib.artist.Artist`, optional
             A list of extra artists that will be considered when the
             tight bbox is calculated.
@@ -3701,41 +3259,17 @@ None}, default: None
         """
 
         kwargs.setdefault('dpi', mpl.rcParams['savefig.dpi'])
-        transparent = mpl._val_or_rc(transparent, 'savefig.transparent')
+        if transparent is None:
+            transparent = mpl.rcParams['savefig.transparent']
 
         with ExitStack() as stack:
             if transparent:
-                def _recursively_make_subfig_transparent(exit_stack, subfig):
-                    exit_stack.enter_context(
-                        subfig.patch._cm_set(
-                            facecolor="none", edgecolor="none"))
-                    for ax in subfig.axes:
-                        exit_stack.enter_context(
-                            ax.patch._cm_set(
-                                facecolor="none", edgecolor="none"))
-                    for sub_subfig in subfig.subfigs:
-                        _recursively_make_subfig_transparent(
-                            exit_stack, sub_subfig)
-
-                def _recursively_make_axes_transparent(exit_stack, ax):
-                    exit_stack.enter_context(
-                        ax.patch._cm_set(facecolor="none", edgecolor="none"))
-                    for child_ax in ax.child_axes:
-                        exit_stack.enter_context(
-                            child_ax.patch._cm_set(
-                                facecolor="none", edgecolor="none"))
-                    for child_childax in ax.child_axes:
-                        _recursively_make_axes_transparent(
-                            exit_stack, child_childax)
-
                 kwargs.setdefault('facecolor', 'none')
                 kwargs.setdefault('edgecolor', 'none')
-                # set subfigure to appear transparent in printed image
-                for subfig in self.subfigs:
-                    _recursively_make_subfig_transparent(stack, subfig)
-                # set Axes to be transparent
                 for ax in self.axes:
-                    _recursively_make_axes_transparent(stack, ax)
+                    stack.enter_context(
+                        ax.patch._cm_set(facecolor='none', edgecolor='none'))
+
             self.canvas.print_figure(fname, **kwargs)
 
     def ginput(self, n=1, timeout=30, show_clicks=True,
@@ -3854,6 +3388,21 @@ None}, default: None
 
         return None if event is None else event.name == "key_press_event"
 
+    @_api.deprecated("3.6", alternative="figure.get_layout_engine().execute()")
+    def execute_constrained_layout(self, renderer=None):
+        """
+        Use ``layoutgrid`` to determine pos positions within Axes.
+
+        See also `.set_constrained_layout_pads`.
+
+        Returns
+        -------
+        layoutgrid : private debugging object
+        """
+        if not isinstance(self.get_layout_engine(), ConstrainedLayoutEngine):
+            return None
+        return self.get_layout_engine().execute(self)
+
     def tight_layout(self, *, pad=1.08, h_pad=None, w_pad=None, rect=None):
         """
         Adjust the padding between and around subplots.
@@ -3882,17 +3431,13 @@ None}, default: None
         # note that here we do not permanently set the figures engine to
         # tight_layout but rather just perform the layout in place and remove
         # any previous engines.
-        engine = TightLayoutEngine(pad=pad, h_pad=h_pad, w_pad=w_pad, rect=rect)
+        engine = TightLayoutEngine(pad=pad, h_pad=h_pad, w_pad=w_pad,
+                                   rect=rect)
         try:
-            previous_engine = self.get_layout_engine()
             self.set_layout_engine(engine)
             engine.execute(self)
-            if previous_engine is not None and not isinstance(
-                previous_engine, (TightLayoutEngine, PlaceHolderLayoutEngine)
-            ):
-                _api.warn_external('The figure layout has changed to tight')
         finally:
-            self.set_layout_engine('none')
+            self.set_layout_engine(None)
 
 
 def figaspect(arg):
@@ -3914,8 +3459,8 @@ def figaspect(arg):
 
     Returns
     -------
-    size : (2,) array
-        The width and height of the figure in inches.
+    width, height : float
+        The figure size in inches.
 
     Notes
     -----
@@ -3931,7 +3476,7 @@ def figaspect(arg):
 
         w, h = figaspect(2.)
         fig = Figure(figsize=(w, h))
-        ax = fig.add_axes((0.1, 0.1, 0.8, 0.8))
+        ax = fig.add_axes([0.1, 0.1, 0.8, 0.8])
         ax.imshow(A, **kwargs)
 
     Make a figure with the proper aspect for an array::
@@ -3939,7 +3484,7 @@ def figaspect(arg):
         A = rand(5, 3)
         w, h = figaspect(A)
         fig = Figure(figsize=(w, h))
-        ax = fig.add_axes((0.1, 0.1, 0.8, 0.8))
+        ax = fig.add_axes([0.1, 0.1, 0.8, 0.8])
         ax.imshow(A, **kwargs)
     """
 
@@ -3973,66 +3518,3 @@ def figaspect(arg):
     # the min/max dimensions (we don't want figures 10 feet tall!)
     newsize = np.clip(newsize, figsize_min, figsize_max)
     return newsize
-
-
-def _parse_figsize(figsize, dpi):
-    """
-    Convert a figsize expression to (width, height) in inches.
-
-    Parameters
-    ----------
-    figsize : (float, float) or (float, float, str)
-        This can be
-
-        - a tuple ``(width, height, unit)``, where *unit* is one of "in" (inch),
-          "cm" (centimeter), "mm" (millimeter), "px" (pixel).
-        - a tuple ``(width, height)``, which is interpreted in inches, i.e. as
-          ``(width, height, "in")``.
-
-    dpi : float
-        The dots-per-inch; used for converting 'px' to 'in'.
-    """
-    num_parts = len(figsize)
-    if num_parts == 2:
-        x, y = figsize
-    elif num_parts == 3:
-        x, y, unit = figsize
-        if unit == 'in':
-            pass
-        elif unit == 'cm':
-            if x is not None:
-                x /= 2.54
-            if y is not None:
-                y /= 2.54
-        elif unit == 'mm':
-            if x is not None:
-                x /= 25.4
-            if y is not None:
-                y /= 25.4
-        elif unit == 'px':
-            if x is not None:
-                x /= dpi
-            if y is not None:
-                y /= dpi
-        else:
-            raise ValueError(
-                f"Invalid unit {unit!r} in 'figsize'; "
-                "supported units are 'in', 'cm', 'mm', 'px'"
-            )
-    else:
-        raise ValueError(
-            "Invalid figsize format, expected (x, y) or (x, y, unit) but got "
-            f"{figsize!r}"
-        )
-
-    if x is None and y is None:
-        raise ValueError(
-            "figsize=(None, None) is invalid; at least one of width or "
-            "height must be provided")
-
-    default_width, default_height = mpl.rcParams["figure.figsize"]
-    if x is None:
-        x = default_width
-    if y is None:
-        y = default_height
-    return x, y

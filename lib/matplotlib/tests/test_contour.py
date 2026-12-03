@@ -1,18 +1,15 @@
 import datetime
 import platform
 import re
-from unittest import mock
 
 import contourpy
 import numpy as np
 from numpy.testing import (
-    assert_array_almost_equal, assert_array_almost_equal_nulp,
-    assert_array_equal)
+    assert_array_almost_equal, assert_array_almost_equal_nulp)
 import matplotlib as mpl
-from matplotlib import pyplot as plt, rc_context, ticker
+from matplotlib.testing.decorators import image_comparison
+from matplotlib import pyplot as plt, rc_context
 from matplotlib.colors import LogNorm, same_color
-import matplotlib.patches as mpatches
-from matplotlib.testing.decorators import check_figures_equal, image_comparison
 import pytest
 
 
@@ -65,16 +62,15 @@ def test_contour_shape_error(args, message):
         ax.contour(*args)
 
 
-def test_contour_no_valid_levels():
+def test_contour_empty_levels():
+
+    x = np.arange(9)
+    z = np.random.random((9, 9))
+
     fig, ax = plt.subplots()
-    # no warning for empty levels.
-    ax.contour(np.random.rand(9, 9), levels=[])
-    # no warning if levels is given and is not within the range of z.
-    cs = ax.contour(np.arange(81).reshape((9, 9)), levels=[100])
-    # ... and if fmt is given.
-    ax.clabel(cs, fmt={100: '%1.2f'})
-    # no warning if z is uniform.
-    ax.contour(np.ones((9, 9)))
+    with pytest.warns(UserWarning) as record:
+        ax.contour(x, x, z, levels=[])
+    assert len(record) == 1
 
 
 def test_contour_Nlevels():
@@ -88,12 +84,31 @@ def test_contour_Nlevels():
     assert (cs1.levels == cs2.levels).all()
 
 
-@check_figures_equal()
-def test_contour_set_paths(fig_test, fig_ref):
-    cs_test = fig_test.subplots().contour([[0, 1], [1, 2]])
-    cs_ref = fig_ref.subplots().contour([[1, 0], [2, 1]])
+def test_contour_badlevel_fmt():
+    # Test edge case from https://github.com/matplotlib/matplotlib/issues/9742
+    # User supplied fmt for each level as a dictionary, but Matplotlib changed
+    # the level to the minimum data value because no contours possible.
+    # This was fixed in https://github.com/matplotlib/matplotlib/pull/9743
+    x = np.arange(9)
+    z = np.zeros((9, 9))
 
-    cs_test.set_paths(cs_ref.get_paths())
+    fig, ax = plt.subplots()
+    fmt = {1.: '%1.2f'}
+    with pytest.warns(UserWarning) as record:
+        cs = ax.contour(x, x, z, levels=[1.])
+        ax.clabel(cs, fmt=fmt)
+    assert len(record) == 1
+
+
+def test_contour_uniform_z():
+
+    x = np.arange(9)
+    z = np.ones((9, 9))
+
+    fig, ax = plt.subplots()
+    with pytest.warns(UserWarning) as record:
+        ax.contour(x, x, z)
+    assert len(record) == 1
 
 
 @image_comparison(['contour_manual_labels'], remove_text=True, style='mpl20')
@@ -103,47 +118,13 @@ def test_contour_manual_labels():
 
     plt.figure(figsize=(6, 2), dpi=200)
     cs = plt.contour(x, y, z)
-
     pts = np.array([(1.0, 3.0), (1.0, 4.4), (1.0, 6.0)])
     plt.clabel(cs, manual=pts)
     pts = np.array([(2.0, 3.0), (2.0, 4.4), (2.0, 6.0)])
     plt.clabel(cs, manual=pts, fontsize='small', colors=('r', 'g'))
 
 
-def test_contour_manual_moveto():
-    x = np.linspace(-10, 10)
-    y = np.linspace(-10, 10)
-
-    X, Y = np.meshgrid(x, y)
-
-    Z = X**2 * 1 / Y**2 - 1
-
-    contours = plt.contour(X, Y, Z, levels=[0, 100])
-
-    # This point lies on the `MOVETO` line for the 100 contour
-    # but is actually closest to the 0 contour
-    point = (1.3, 1)
-    clabels = plt.clabel(contours, manual=[point])
-
-    # Ensure that the 0 contour was chosen, not the 100 contour
-    assert clabels[0].get_text() == "0"
-
-
-@image_comparison(['contour_disconnected_segments.png'],
-                  remove_text=True, style='mpl20')
-def test_contour_label_with_disconnected_segments():
-    x, y = np.mgrid[-1:1:21j, -1:1:21j]
-    z = 1 / np.sqrt(0.01 + (x + 0.3) ** 2 + y ** 2)
-    z += 1 / np.sqrt(0.01 + (x - 0.3) ** 2 + y ** 2)
-
-    plt.figure()
-    cs = plt.contour(x, y, z, levels=[7])
-    cs.clabel(manual=[(0.2, 0.1)])
-
-
-@image_comparison(['contour_manual_colors_and_levels.png'], remove_text=True,
-                  style='_classic_test',
-                  tol=0 if platform.machine() == 'x86_64' else 0.018)
+@image_comparison(['contour_manual_colors_and_levels.png'], remove_text=True)
 def test_given_colors_levels_and_extends():
     # Remove this line when this test image is regenerated.
     plt.rcParams['pcolormesh.snap'] = False
@@ -174,63 +155,6 @@ def test_given_colors_levels_and_extends():
         plt.colorbar(c, ax=ax)
 
 
-@image_comparison(['contourf_hatch_colors.png'], remove_text=True, style='mpl20')
-def test_hatch_colors():
-    fig, ax = plt.subplots()
-    cf = ax.contourf([[0, 1], [1, 2]], hatches=['-', '/', '\\', '//'], cmap='gray')
-    cf.set_edgecolors(["blue", "grey", "yellow", "red"])
-
-
-@pytest.mark.parametrize('color, extend', [('darkred', 'neither'),
-                                           ('darkred', 'both'),
-                                           (('r', 0.5), 'neither'),
-                                           ((0.1, 0.2, 0.5, 0.3), 'neither')])
-def test_single_color_and_extend(color, extend):
-    z = [[0, 1], [1, 2]]
-
-    _, ax = plt.subplots()
-    levels = [0.5, 0.75, 1, 1.25, 1.5]
-    cs = ax.contour(z, levels=levels, colors=color, extend=extend)
-    for c in cs.get_edgecolors():
-        assert same_color(c, color)
-
-
-@image_comparison(['contour_log_locator.svg'], style='mpl20', remove_text=False)
-def test_log_locator_levels():
-
-    fig, ax = plt.subplots()
-
-    N = 100
-    x = np.linspace(-3.0, 3.0, N)
-    y = np.linspace(-2.0, 2.0, N)
-
-    X, Y = np.meshgrid(x, y)
-
-    Z1 = np.exp(-X**2 - Y**2)
-    Z2 = np.exp(-(X * 10)**2 - (Y * 10)**2)
-    data = Z1 + 50 * Z2
-
-    c = ax.contourf(data, locator=ticker.LogLocator())
-    assert_array_almost_equal(c.levels, np.power(10.0, np.arange(-6, 3)))
-    cb = fig.colorbar(c, ax=ax)
-    assert_array_almost_equal(cb.ax.get_yticks(), c.levels)
-
-
-@pytest.mark.parametrize("n_levels", [2, 3, 4, 5, 6])
-def test_lognorm_levels(n_levels):
-    x, y = np.mgrid[1:10:0.1, 1:10:0.1]
-    data = np.abs(np.sin(x)*np.exp(y))
-
-    fig, ax = plt.subplots()
-    im = ax.contour(x, y, data, norm=LogNorm(), levels=n_levels)
-    fig.colorbar(im, ax=ax)
-
-    levels = im.levels
-    visible_levels = levels[(levels <= data.max()) & (levels >= data.min())]
-    # levels parameter promises "no more than n+1 "nice" contour levels "
-    assert len(visible_levels) <= n_levels + 1
-
-
 @image_comparison(['contour_datetime_axis.png'], style='mpl20')
 def test_contour_datetime_axis():
     fig = plt.figure()
@@ -258,7 +182,7 @@ def test_contour_datetime_axis():
 
 @image_comparison(['contour_test_label_transforms.png'],
                   remove_text=True, style='mpl20',
-                  tol=0 if platform.machine() == 'x86_64' else 0.005)
+                  tol=0 if platform.machine() == 'x86_64' else 0.08)
 def test_labels():
     # Adapted from pylab_examples example code: contour_demo.py
     # see issues #2475, #2843, and #2818 for explanation
@@ -287,42 +211,9 @@ def test_labels():
         CS.add_label_near(x, y, inline=True, transform=False)
 
 
-def test_label_contour_start():
-    # Set up data and figure/axes that result in automatic labelling adding the
-    # label to the start of a contour
-
-    _, ax = plt.subplots(dpi=100)
-    lats = lons = np.linspace(-np.pi / 2, np.pi / 2, 50)
-    lons, lats = np.meshgrid(lons, lats)
-    wave = 0.75 * (np.sin(2 * lats) ** 8) * np.cos(4 * lons)
-    mean = 0.5 * np.cos(2 * lats) * ((np.sin(2 * lats)) ** 2 + 2)
-    data = wave + mean
-
-    cs = ax.contour(lons, lats, data)
-
-    with mock.patch.object(
-            cs, '_split_path_and_get_label_rotation',
-            wraps=cs._split_path_and_get_label_rotation) as mocked_splitter:
-        # Smoke test that we can add the labels
-        cs.clabel(fontsize=9)
-
-    # Verify at least one label was added to the start of a contour.  I.e. the
-    # splitting method was called with idx=0 at least once.
-    idxs = [cargs[0][1] for cargs in mocked_splitter.call_args_list]
-    assert 0 in idxs
-
-
-def test_clabel_raises_on_filled_contours():
-    X, Y = np.meshgrid(np.arange(10), np.arange(10))
-    _, ax = plt.subplots()
-    cs = ax.contourf(X, Y, X + Y)
-    # will be an exception once the deprecation expires
-    with pytest.warns(mpl.MatplotlibDeprecationWarning):
-        ax.clabel(cs)
-
-
-@image_comparison(['contour_corner_mask_False.png', 'contour_corner_mask_True.png'],
-                  remove_text=True, style='_classic_test', tol=1.88)
+@image_comparison(['contour_corner_mask_False.png',
+                   'contour_corner_mask_True.png'],
+                  remove_text=True)
 def test_corner_mask():
     n = 60
     mask_level = 0.95
@@ -370,33 +261,22 @@ def test_clabel_zorder(use_clabeltext, contour_zorder, clabel_zorder):
     x, y = np.meshgrid(np.arange(0, 10), np.arange(0, 10))
     z = np.max(np.dstack([abs(x), abs(y)]), 2)
 
-    fig, ax = plt.subplots()
-    cs = ax.contour(x, y, z, zorder=contour_zorder)
-    clabels = cs.clabel(zorder=clabel_zorder, use_clabeltext=use_clabeltext)
+    fig, (ax1, ax2) = plt.subplots(ncols=2)
+    cs = ax1.contour(x, y, z, zorder=contour_zorder)
+    cs_filled = ax2.contourf(x, y, z, zorder=contour_zorder)
+    clabels1 = cs.clabel(zorder=clabel_zorder, use_clabeltext=use_clabeltext)
+    clabels2 = cs_filled.clabel(zorder=clabel_zorder,
+                                use_clabeltext=use_clabeltext)
 
     if clabel_zorder is None:
         expected_clabel_zorder = 2+contour_zorder
     else:
         expected_clabel_zorder = clabel_zorder
 
-    for clabel in clabels:
+    for clabel in clabels1:
         assert clabel.get_zorder() == expected_clabel_zorder
-
-
-def test_clabel_with_large_spacing():
-    # When the inline spacing is large relative to the contour, it may cause the
-    # entire contour to be removed. In current implementation, one line segment is
-    # retained between the identified points.
-    # This behavior may be worth reconsidering, but check to be sure we do not produce
-    # an invalid path, which results in an error at clabel call time.
-    # see gh-27045 for more information
-    x = y = np.arange(-3.0, 3.01, 0.05)
-    X, Y = np.meshgrid(x, y)
-    Z = np.exp(-X**2 - Y**2)
-
-    fig, ax = plt.subplots()
-    contourset = ax.contour(X, Y, Z, levels=[0.01, 0.2, .5, .8])
-    ax.clabel(contourset, inline_spacing=100)
+    for clabel in clabels2:
+        assert clabel.get_zorder() == expected_clabel_zorder
 
 
 # tol because ticks happen to fall on pixel boundaries so small
@@ -421,11 +301,8 @@ def test_contourf_log_extension():
     levels = np.power(10., levels_exp)
 
     # original data
-    # FIXME: Force tick locations for now for backcompat with old test
-    # (log-colorbar extension is not really optimal anyways).
     c1 = ax1.contourf(data,
-                      norm=LogNorm(vmin=data.min(), vmax=data.max()),
-                      locator=mpl.ticker.FixedLocator(10.**np.arange(-8, 12, 2)))
+                      norm=LogNorm(vmin=data.min(), vmax=data.max()))
     # just show data in levels
     c2 = ax2.contourf(data, levels=levels,
                       norm=LogNorm(vmin=levels.min(), vmax=levels.max()),
@@ -441,8 +318,8 @@ def test_contourf_log_extension():
     cb = plt.colorbar(c3, ax=ax3)
 
 
-@image_comparison(['contour_addlines.png'], remove_text=True, style='mpl20',
-                  tol=0.03 if platform.machine() == 'x86_64' else 0.15)
+@image_comparison(['contour_addlines.png'],
+                  remove_text=True, style='mpl20', tol=0.03)
 # tolerance is because image changed minutely when tick finding on
 # colorbars was cleaned up...
 def test_contour_addlines():
@@ -460,7 +337,8 @@ def test_contour_addlines():
     assert_array_almost_equal(cb.ax.get_ylim(), [114.3091, 9972.30735], 3)
 
 
-@image_comparison(['contour_uneven.png'], remove_text=True, style='mpl20')
+@image_comparison(baseline_images=['contour_uneven'],
+                  extensions=['png'], remove_text=True, style='mpl20')
 def test_contour_uneven():
     # Remove this line when this test image is regenerated.
     plt.rcParams['pcolormesh.snap'] = False
@@ -489,7 +367,7 @@ def test_contour_linewidth(
         fig, ax = plt.subplots()
         X = np.arange(4*3).reshape(4, 3)
         cs = ax.contour(X, linewidths=call_linewidths)
-        assert cs.get_linewidths()[0] == expected
+        assert cs.tlinewidths[0][0] == expected
 
 
 @pytest.mark.backend("pdf")
@@ -498,8 +376,8 @@ def test_label_nonagg():
     plt.clabel(plt.contour([[1, 2], [3, 4]]))
 
 
-@image_comparison(['contour_closed_line_loop.png'], remove_text=True,
-                  style='_classic_test')
+@image_comparison(baseline_images=['contour_closed_line_loop'],
+                  extensions=['png'], remove_text=True)
 def test_contour_closed_line_loop():
     # github issue 19568.
     z = [[0, 0, 0], [0, 2, 0], [0, 0, 0], [2, 1, 2]]
@@ -523,8 +401,8 @@ def test_quadcontourset_reuse():
     assert qcs3._contour_generator == qcs1._contour_generator
 
 
-@image_comparison(['contour_manual.png'], remove_text=True, style='_classic_test',
-                  tol=0.89)
+@image_comparison(baseline_images=['contour_manual'],
+                  extensions=['png'], remove_text=True)
 def test_contour_manual():
     # Manually specifying contour lines/polygons to plot.
     from matplotlib.contour import ContourSet
@@ -549,8 +427,8 @@ def test_contour_manual():
     ContourSet(ax, [2], [segs], [kinds], colors='k', linewidths=3)
 
 
-@image_comparison(['contour_line_start_on_corner_edge.png'], remove_text=True,
-                  style='_classic_test')
+@image_comparison(baseline_images=['contour_line_start_on_corner_edge'],
+                  extensions=['png'], remove_text=True)
 def test_contour_line_start_on_corner_edge():
     fig, ax = plt.subplots(figsize=(6, 5))
 
@@ -583,7 +461,9 @@ def test_find_nearest_contour():
     expected_nearest = (3, 0, 21, 1.884384, 5.023335, 0.013911)
     assert_array_almost_equal(nearest_contour, expected_nearest)
 
-    nearest_contour = cs.find_nearest_contour(2, 5, indices=(5, 7), pixel=False)
+    nearest_contour = cs.find_nearest_contour(2, 5,
+                                              indices=(5, 7),
+                                              pixel=False)
     expected_nearest = (5, 0, 16, 2.628202, 5.0, 0.394638)
     assert_array_almost_equal(nearest_contour, expected_nearest)
 
@@ -593,13 +473,16 @@ def test_find_nearest_contour_no_filled():
     img = np.exp(-np.pi * (np.sum((xy - 5)**2, 0)/5.**2))
     cs = plt.contourf(img, 10)
 
-    with pytest.raises(ValueError, match="Method does not support filled contours"):
+    with pytest.raises(ValueError,
+                       match="Method does not support filled contours."):
         cs.find_nearest_contour(1, 1, pixel=False)
 
-    with pytest.raises(ValueError, match="Method does not support filled contours"):
+    with pytest.raises(ValueError,
+                       match="Method does not support filled contours."):
         cs.find_nearest_contour(1, 10, indices=(5, 7), pixel=False)
 
-    with pytest.raises(ValueError, match="Method does not support filled contours"):
+    with pytest.raises(ValueError,
+                       match="Method does not support filled contours."):
         cs.find_nearest_contour(2, 5, indices=(2, 7), pixel=True)
 
 
@@ -622,7 +505,8 @@ def test_contourf_legend_elements():
     cs = plt.contourf(h, levels=[10, 30, 50],
                       colors=['#FFFF00', '#FF00FF', '#00FFFF'],
                       extend='both')
-    cs.cmap = cs.cmap.with_extremes(over='red', under='blue')
+    cs.cmap.set_over('red')
+    cs.cmap.set_under('blue')
     cs.changed()
     artists, labels = cs.legend_elements()
     assert labels == ['$x \\leq -1e+250s$',
@@ -636,6 +520,7 @@ def test_contourf_legend_elements():
 
 
 def test_contour_legend_elements():
+    from matplotlib.collections import LineCollection
     x = np.arange(1, 10)
     y = x.reshape(-1, 1)
     h = x * y
@@ -646,7 +531,7 @@ def test_contour_legend_elements():
                      extend='both')
     artists, labels = cs.legend_elements()
     assert labels == ['$x = 10.0$', '$x = 30.0$', '$x = 50.0$']
-    assert all(isinstance(a, mpl.lines.Line2D) for a in artists)
+    assert all(isinstance(a, LineCollection) for a in artists)
     assert all(same_color(a.get_color(), c)
                for a, c in zip(artists, colors))
 
@@ -684,8 +569,8 @@ def test_algorithm_supports_corner_mask(algorithm):
             plt.contourf(z, algorithm=algorithm, corner_mask=True)
 
 
-@image_comparison(['contour_all_algorithms.png'], remove_text=True,
-                  style='_classic_test', tol=0.06)
+@image_comparison(baseline_images=['contour_all_algorithms'],
+                  extensions=['png'], remove_text=True)
 def test_all_algorithms():
     algorithms = ['mpl2005', 'mpl2014', 'serial', 'threaded']
 
@@ -800,208 +685,11 @@ def test_negative_linestyles(style):
     assert CS4.negative_linestyles == style
 
 
-@pytest.mark.parametrize("contour_func, args", [
-    ("contour", (np.arange(16).reshape((4, 4)),)),
-    ("tricontour", ([0, 1, 1, 0], [0, 0, 1, 1], [0, 1, 2, 3])),
-])
-def test_contour_remove(contour_func, args):
+def test_contour_remove():
     ax = plt.figure().add_subplot()
     orig_children = ax.get_children()
-    cs = getattr(ax, contour_func)(*args)
-    assert cs.clabel()
+    cs = ax.contour(np.arange(16).reshape((4, 4)))
+    cs.clabel()
     assert ax.get_children() != orig_children
     cs.remove()
     assert ax.get_children() == orig_children
-    assert not cs.labelTexts
-
-
-def test_contour_remove_with_labels():
-    ax = plt.figure().add_subplot()
-    cs = ax.contour(np.arange(16).reshape((4, 4)))
-    labels = cs.clabel()
-    labels[0].remove()
-    with pytest.warns(UserWarning, match="Some labels were manually removed"):
-        cs.remove()
-
-
-def test_contour_no_args():
-    fig, ax = plt.subplots()
-    data = [[0, 1], [1, 0]]
-    with pytest.raises(TypeError, match=r"contour\(\) takes from 1 to 4"):
-        ax.contour(Z=data)
-
-
-def test_contour_clip_path():
-    fig, ax = plt.subplots()
-    data = [[0, 1], [1, 0]]
-    circle = mpatches.Circle([0.5, 0.5], 0.5, transform=ax.transAxes)
-    cs = ax.contour(data, clip_path=circle)
-    assert cs.get_clip_path() is not None
-
-
-def test_bool_autolevel():
-    x, y = np.random.rand(2, 9)
-    z = (np.arange(9) % 2).reshape((3, 3)).astype(bool)
-    m = [[False, False, False], [False, True, False], [False, False, False]]
-    assert plt.contour(z.tolist()).levels.tolist() == [.5]
-    assert plt.contour(z).levels.tolist() == [.5]
-    assert plt.contour(np.ma.array(z, mask=m)).levels.tolist() == [.5]
-    assert plt.contourf(z.tolist()).levels.tolist() == [0, .5, 1]
-    assert plt.contourf(z).levels.tolist() == [0, .5, 1]
-    assert plt.contourf(np.ma.array(z, mask=m)).levels.tolist() == [0, .5, 1]
-    z = z.ravel()
-    assert plt.tricontour(x, y, z.tolist()).levels.tolist() == [.5]
-    assert plt.tricontour(x, y, z).levels.tolist() == [.5]
-    assert plt.tricontourf(x, y, z.tolist()).levels.tolist() == [0, .5, 1]
-    assert plt.tricontourf(x, y, z).levels.tolist() == [0, .5, 1]
-
-
-def test_all_nan():
-    x = np.array([[np.nan, np.nan], [np.nan, np.nan]])
-    assert_array_almost_equal(plt.contour(x).levels,
-                              [-1e-13, -7.5e-14, -5e-14, -2.4e-14, 0.0,
-                                2.4e-14, 5e-14, 7.5e-14, 1e-13])
-
-
-def test_allsegs_allkinds():
-    x, y = np.meshgrid(np.arange(0, 10, 2), np.arange(0, 10, 2))
-    z = np.sin(x) * np.cos(y)
-
-    cs = plt.contour(x, y, z, levels=[0, 0.5])
-
-    # Expect two levels, the first with 5 segments and the second with 4.
-    for result in [cs.allsegs, cs.allkinds]:
-        assert len(result) == 2
-        assert len(result[0]) == 5
-        assert len(result[1]) == 4
-
-
-@image_comparison(['contour_rasterization.pdf'], savefig_kwarg={'dpi': 25},
-                  style='mpl20')
-def test_contourf_rasterize():
-    fig, ax = plt.subplots()
-    data = [[0, 1], [1, 0]]
-    circle = mpatches.Circle([0.5, 0.5], 0.5, transform=ax.transAxes)
-    cs = ax.contourf(data, clip_path=circle, rasterized=True)
-    assert cs._rasterized
-
-
-@check_figures_equal()
-def test_contour_aliases(fig_test, fig_ref):
-    data = np.arange(100).reshape((10, 10)) ** 2
-    fig_test.add_subplot().contour(data, linestyle=":")
-    fig_ref.add_subplot().contour(data, linestyles="dotted")
-
-
-def test_contour_singular_color():
-    with pytest.raises(TypeError):
-        plt.figure().add_subplot().contour([[0, 1], [2, 3]], color="r")
-
-
-def test_clabel_manual_subset():
-    fig, ax = plt.subplots()
-    cs = ax.contour([[1, 2], [3, 4]], levels=[1.5, 2.5, 3.5])
-    # Attempt to label only one specific level manually
-    ax.clabel(cs, levels=[2.5], manual=[(0.5, 0.5)])
-
-
-@pytest.mark.parametrize("levels", [None, [-0.5, 0, 0.5]])
-@pytest.mark.parametrize("plotter", ["contour", "contourf"])
-@check_figures_equal()
-def test_contour_set_data(fig_test, fig_ref, plotter, levels):
-    x, y = np.meshgrid(np.linspace(-3, 3, 20), np.linspace(-3, 3, 20))
-    z1 = np.sin(x) * np.cos(y)
-    z2 = np.cos(x) * np.sin(y)
-
-    cs = getattr(fig_test.subplots(), plotter)(x, y, z1, levels=levels)
-    orig_levels = cs.levels.copy()
-    cs.set_data(x, y, z2)
-    # The levels are kept, also where they were autoscaled from the old data.
-    assert_array_equal(cs.levels, orig_levels)
-    getattr(fig_ref.subplots(), plotter)(x, y, z2, levels=orig_levels)
-
-
-@check_figures_equal()
-def test_contour_set_data_z_only(fig_test, fig_ref):
-    z1 = np.arange(25).reshape((5, 5)) % 7
-    z2 = np.arange(25).reshape((5, 5)) % 5
-    fig_test.subplots().contour(z1, levels=[1, 2, 3]).set_data(z2)
-    fig_ref.subplots().contour(z2, levels=[1, 2, 3])
-
-
-def test_contour_set_data_updates_artist_state():
-    x, y = np.meshgrid(np.linspace(0, 1, 5), np.linspace(0, 1, 5))
-    fig = plt.figure()
-    cs = fig.add_subplot().contour(x, y, x + y, levels=[0.5, 1, 1.5])
-    fig.canvas.draw()
-    assert not cs.stale
-    cs.set_data(2 * x - 1, 2 * y - 1, x + y)
-    assert cs.stale
-    assert cs.sticky_edges.x == [-1, 1]
-    assert cs.sticky_edges.y == [-1, 1]
-
-
-def test_contour_set_data_changing_levels():
-    # The (levels, allsegs) signature is the only way set_data could change the
-    # levels, which would leave the colors and the colorbar mismatched.
-    segs = [[np.array([[0.0, 0.0], [1.0, 1.0]])]]
-    cs = mpl.contour.ContourSet(plt.figure().add_subplot(), [0.5], segs)
-    cs.set_data([0.5], segs)  # Same levels, new segments: fine.
-    with pytest.raises(ValueError, match="cannot change the contour levels"):
-        cs.set_data([0.25, 0.75], segs * 2)
-    assert_array_equal(cs.levels, [0.5])  # Rolled back, not half-applied.
-
-
-def test_contour_set_data_keeps_algorithm_and_corner_mask():
-    z = np.array([[1.0, 2.0], [3.0, 4.0]])
-    cs = plt.figure().add_subplot().contour(
-        z, algorithm='mpl2005', corner_mask=False)
-    cs.set_data(z * 2)
-    assert cs._algorithm == 'mpl2005'
-    assert cs._corner_mask is False
-    # They describe how the contours are computed, so they can also be re-set.
-    cs.set_data(z * 2, algorithm='serial', corner_mask=True)
-    assert cs._algorithm == 'serial'
-    assert cs._corner_mask is True
-    # Switching to mpl2005 turns corner_mask off unless requested, as contour() does,
-    # rather than inheriting a corner_mask=True that mpl2005 does not support.
-    cs = plt.figure().add_subplot().contour(z)
-    cs.set_data(z * 2, algorithm='mpl2005')
-    assert cs._corner_mask is False
-
-
-def _assert_set_data_rejects(exc, match, args=(), **kwargs):
-    # A rejected set_data() must raise and leave the contour set exactly as it was,
-    # rather than with the levels or the contour generator already swapped out.
-    z = np.arange(9).reshape((3, 3))
-    fig = plt.figure()
-    cs = fig.add_subplot().contour(z)
-    before = (cs.levels.copy(), [p.vertices.copy() for p in cs.get_paths()],
-              cs.zmin, cs.zmax, cs._contour_generator)
-    with pytest.raises(exc, match=match):
-        cs.set_data(*(args or (z,)), **kwargs)
-    assert_array_equal(cs.levels, before[0])
-    for path, vertices in zip(cs.get_paths(), before[1], strict=True):
-        assert_array_equal(path.vertices, vertices)
-    assert (cs.zmin, cs.zmax, cs._contour_generator) == before[2:]
-    fig.canvas.draw()  # Must not raise.
-
-
-@pytest.mark.parametrize("kwargs", [
-    {"levels": [1, 2]}, {"colors": "red"}, {"cmap": "plasma"},
-    {"linewidths": 2}, {"linestyles": "dashed"}, {"extend": "both"},
-    {"alpha": 0.5}, {"hatches": ["/"]}, {"zorder": 5},
-])
-def test_contour_set_data_rejects_style_kwargs(kwargs):
-    # Only the keywords that feed the contour generator are accepted; anything
-    # affecting the appearance would leave the levels and the colors mismatched.
-    _assert_set_data_rejects(TypeError, "unexpected keyword arguments", **kwargs)
-
-
-@pytest.mark.parametrize("args", [
-    (np.arange(5), np.arange(5), np.empty((3, 4))),  # mismatched shapes
-    (np.arange(7),),                                 # z is not 2D
-    (np.empty((3, 3)),) * 5,                         # too many arguments
-])
-def test_contour_set_data_rejects_bad_data(args):
-    _assert_set_data_rejects((TypeError, ValueError), None, args)
