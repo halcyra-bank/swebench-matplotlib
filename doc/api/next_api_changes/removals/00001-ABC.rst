@@ -1,4 +1,4 @@
-Removal change template
+Removal Change template
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 Enter description of methods/classes removed here....

@@ -1,6 +1,6 @@
-*******************************
-``matplotlib.backend_managers``
-*******************************
+
+:mod:`matplotlib.backend_managers`
+==================================
 
 .. automodule:: matplotlib.backend_managers
    :members:

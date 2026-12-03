@@ -1,4 +1,3 @@
-.. _document_style:
 
 =========================
 Documentation style guide
@@ -30,7 +29,7 @@ reliability and consistency in documentation. They are not interchangeable.
   +------------------+--------------------------+--------------+--------------+
   | Term             | Description              | Correct      | Incorrect    |
   +==================+==========================+==============+==============+
-  | |Figure|         | Matplotlib working space | - *For       | - "The figure|
+  | Figure_          | Matplotlib working space | - *For       | - "The figure|
   |                  | for programming.         |   Matplotlib |   is the     |
   |                  |                          |   objects*:  |   working    |
   |                  |                          |   Figure,    |   space for  |
@@ -40,11 +39,11 @@ reliability and consistency in documentation. They are not interchangeable.
   |                  |                          |   space for  |   provide the|
   |                  |                          |   the visual.|   visuals."  |
   |                  |                          | - *Referring | - "The       |
-  |                  |                          |   to class*: |   |Figure|   |
-  |                  |                          |   |Figure|,  |   Four       |
+  |                  |                          |   to class*: |   Figure_    |
+  |                  |                          |   Figure_ ,  |   Four       |
   |                  |                          |   "Methods   |   leglock is |
   |                  |                          |   within the |   a wrestling|
-  |                  |                          |   |Figure|   |   move."     |
+  |                  |                          |   Figure_    |   move."     |
   |                  |                          |   provide the|              |
   |                  |                          |   visuals."  |              |
   |                  |                          | - *General   |              |
@@ -56,29 +55,28 @@ reliability and consistency in documentation. They are not interchangeable.
   |                  |                          |   figure     |              |
   |                  |                          |   skater."   |              |
   +------------------+--------------------------+--------------+--------------+
-  | |Axes|           | Subplots within Figure.  | - *For       | - "The axes  |
+  | Axes_            | Subplots within Figure.  | - *For       | - "The axes  |
   |                  | Contains plot elements   |   Matplotlib |   methods    |
   |                  | and is responsible for   |   objects*:  |   transform  |
   |                  | plotting and configuring |   Axes, "An  |   the data." |
-  |                  | additional details.      |   Axes is a  | - "Each      |
-  |                  |                          |   subplot    |   |Axes| is  |
-  |                  |                          |   within the |   specific to|
-  |                  |                          |   Figure."   |   a Figure." |
+  |                  | additional details.      |   Axes is a  | - "Each Axes_|
+  |                  |                          |   subplot    |   is specific|
+  |                  |                          |   within the |   to a       |
+  |                  |                          |   Figure."   |   Figure."   |
   |                  |                          | - *Referring | - "The       |
   |                  |                          |   to class*: |   musicians  |
-  |                  |                          |   |Axes|,    |   on stage   |
-  |                  |                          |   "Each      |   call their |
-  |                  |                          |   |Axes| is  |   guitars    |
-  |                  |                          |   specific to|   Axes."     |
-  |                  |                          |   one        | - "The point |
-  |                  |                          |   Figure."   |   where the  |
-  |                  |                          | - *General   |   Axes meet  |
-  |                  |                          |   language*: |   is the     |
-  |                  |                          |   axes, "Both|   origin of  |
-  |                  |                          |   loggers and|   the        |
-  |                  |                          |   lumberjacks|   coordinate |
-  |                  |                          |   use axes to|   system."   |
-  |                  |                          |   chop wood."|              |
+  |                  |                          |   Axes_ ,    |   on stage   |
+  |                  |                          |   "Each Axes_|   call their |
+  |                  |                          |   is specific|   guitars    |
+  |                  |                          |   to one     |   Axes."     |
+  |                  |                          |   Figure."   | - "The point |
+  |                  |                          | - *General   |   where the  |
+  |                  |                          |   language*: |   Axes meet  |
+  |                  |                          |   axes, "Both|   is the     |
+  |                  |                          |   loggers and|   origin of  |
+  |                  |                          |   lumberjacks|   the        |
+  |                  |                          |   use axes to|   coordinate |
+  |                  |                          |   chop wood."|   system."   |
   |                  |                          |   OR "There  |              |
   |                  |                          |   are no     |              |
   |                  |                          |   standard   |              |
@@ -91,25 +89,24 @@ reliability and consistency in documentation. They are not interchangeable.
   |                  |                          |   (Plural of |              |
   |                  |                          |   axis)      |              |
   +------------------+--------------------------+--------------+--------------+
-  | |Artist|         | Broad variety of         | - *For       | - "Configure |
+  | Artist_          | Broad variety of         | - *For       | - "Configure |
   |                  | Matplotlib objects that  |   Matplotlib |   the legend |
   |                  | display visuals.         |   objects*:  |   artist with|
   |                  |                          |   Artist,    |   its        |
   |                  |                          |   "Artists   |   respective |
   |                  |                          |   display    |   method."   |
   |                  |                          |   visuals and| - "There is  |
-  |                  |                          |   are the    |   an         |
-  |                  |                          |   visible    |   |Artist|   |
-  |                  |                          |   elements   |   for that   |
-  |                  |                          |   when       |   visual in  |
-  |                  |                          |   rendering a|   the graph."|
-  |                  |                          |   Figure."   | - "Some      |
-  |                  |                          | - *Referring |   Artists    |
-  |                  |                          |   to class*: |   became     |
-  |                  |                          |   |Artist| , |   famous only|
-  |                  |                          |   "Each      |   by         |
-  |                  |                          |   |Artist|   |   accident." |
-  |                  |                          |   has        |              |
+  |                  |                          |   are the    |   an Artist_ |
+  |                  |                          |   visible    |   for that   |
+  |                  |                          |   elements   |   visual in  |
+  |                  |                          |   when the   |   the graph."|
+  |                  |                          |   rendering  | - "Some      |
+  |                  |                          |   a Figure." |   Artists    |
+  |                  |                          | - *Referring |   became     |
+  |                  |                          |   to class*: |   famous only|
+  |                  |                          |   Artist_ ,  |   by         |
+  |                  |                          |   "Each      |   accident." |
+  |                  |                          |   Artist_ has|              |
   |                  |                          |   respective |              |
   |                  |                          |   methods and|              |
   |                  |                          |   functions."|              |
@@ -122,7 +119,7 @@ reliability and consistency in documentation. They are not interchangeable.
   |                  |                          |   is from    |              |
   |                  |                          |   France."   |              |
   +------------------+--------------------------+--------------+--------------+
-  | |Axis|           | Human-readable single    | - *For       | - "Plot the  |
+  | Axis_            | Human-readable single    | - *For       | - "Plot the  |
   |                  | dimensional object       |   Matplotlib |   graph onto |
   |                  | of reference marks       |   objects*:  |   the axis." |
   |                  | containing ticks, tick   |   Axis, "The | - "Each Axis |
@@ -136,13 +133,12 @@ reliability and consistency in documentation. They are not interchangeable.
   |                  |                          |   objects)   | - "In some   |
   |                  |                          | - *Referring |   computer   |
   |                  |                          |   to class*: |   graphics   |
-  |                  |                          |   |Axis|,    |   contexts,  |
-  |                  |                          |   "The       |   the        |
-  |                  |                          |   |Axis|     |   ordinate   |
-  |                  |                          |   contains   |   |Axis| may |
-  |                  |                          |   respective |   be oriented|
-  |                  |                          |   XAxis and  |   downwards."|
-  |                  |                          |   YAxis      |              |
+  |                  |                          |   Axis_ ,    |   contexts,  |
+  |                  |                          |   "The Axis_ |   the        |
+  |                  |                          |   contains   |   ordinate   |
+  |                  |                          |   respective |   Axis_ may  |
+  |                  |                          |   XAxis and  |   be oriented|
+  |                  |                          |   YAxis      |   downwards."|
   |                  |                          |   objects."  |              |
   |                  |                          | - *General   |              |
   |                  |                          |   language*: |              |
@@ -156,86 +152,20 @@ reliability and consistency in documentation. They are not interchangeable.
   |                  |                          |   rotational |              |
   |                  |                          |   motion."   |              |
   +------------------+--------------------------+--------------+--------------+
-  | Axes interface   | Usage pattern in which   | - Axes       | - explicit   |
-  |                  | one calls methods on     |   interface  |   interface  |
-  |                  | Axes and Figure (and     | - call       | - object     |
-  |                  | sometimes other Artist)  |   methods on |   oriented   |
-  |                  | objects to configure the |   the Axes / | - OO-style   |
-  |                  | plot.                    |   Figure     | - OOP        |
-  |                  |                          |   object     |              |
+  | Explicit,        | Explicit approach of     | - Explicit   | - object     |
+  | Object Oriented  | programming in           | - explicit   |   oriented   |
+  | Programming (OOP)| Matplotlib.              | - OOP        | - OO-style   |
   +------------------+--------------------------+--------------+--------------+
-  | pyplot interface | Usage pattern in which   | - ``pyplot`` | - implicit   |
-  |                  | one only calls `.pyplot` |   interface  |   interface  |
-  |                  | functions to configure   | - call       | - MATLAB like|
-  |                  | the plot.                |   ``pyplot`` | - Pyplot     |
-  |                  |                          |   functions  |              |
+  | Implicit,        | Implicit approach of     | - Implicit   | - MATLAB like|
+  | ``pyplot``       | programming in Matplotlib| - implicit   | - Pyplot     |
+  |                  | with ``pyplot`` module.  | - ``pyplot`` | - pyplot     |
+  |                  |                          |              |   interface  |
   +------------------+--------------------------+--------------+--------------+
 
-.. |Figure| replace:: :class:`~matplotlib.figure.Figure`
-.. |Axes| replace:: :class:`~matplotlib.axes.Axes`
-.. |Artist| replace:: :class:`~matplotlib.artist.Artist`
-.. |Axis| replace:: :class:`~matplotlib.axis.Axis`
-
-
-Headings
---------
-We aim to follow the recommendations from the
-`Python documentation <https://devguide.python.org/documenting/#sections>`_
-and the `Sphinx reStructuredText documentation <https://www.sphinx-doc.org/en/master/usage/restructuredtext/basics.html#sections>`_
-for section markup characters, i.e.:
-
-- ``#`` with overline, for parts. This is reserved for the main title in
-  ``index.rst``. All other pages should start with "chapter" or lower.
-- ``*`` with overline, for chapters
-- ``=``, for sections
-- ``-``, for subsections
-- ``^``, for subsubsections
-- ``"``, for paragraphs
-
-This may not yet be applied consistently in existing docs.
-
-Use `sentence case <https://apastyle.apa.org/style-grammar-guidelines/capitalization/sentence-case>`__
-``Upper lower`` for section titles.
-
-.. table::
-   :width: 100%
-   :widths: 50, 50
-
-   +------------------------------------+------------------------------------+
-   | Correct                            | Incorrect                          |
-   +====================================+====================================+
-   | Quick start guide                  | Quick Start Guide                  |
-   +------------------------------------+------------------------------------+
-
-Noun phrases and verb phrases are both acceptable for headings. Noun phrases
-are preferred for higher-level headings and descriptive sections as they
-simply state the content.
-
-.. table::
-   :width: 100%
-   :widths: 50, 50
-
-   +------------------------------------+------------------------------------+
-   | Correct                            | Incorrect                          |
-   +====================================+====================================+
-   | Bug triage and issue curation      | Triage bugs and curate issues      |
-   +------------------------------------+------------------------------------+
-
-Verb phrases are preferred for instructive and action-oriented sections; in
-particular when they cover steps in a process, such as the subsections in
-:ref:`installing_for_devs`.
-
-Use the second-person imperative form of the verb rather than the gerund form.
-
-.. table::
-   :width: 100%
-   :widths: 50, 50
-
-   +------------------------------------+------------------------------------+
-   | Correct                            | Incorrect                          |
-   +====================================+====================================+
-   | Fork the Matplotlib repository     | Forking the Matplotlib repository  |
-   +------------------------------------+------------------------------------+
+.. _Figure: :class:`~matplotlib.figure.Figure`
+.. _Axes: :class:`~matplotlib.axes.Axes`
+.. _Artist: :class:`~matplotlib.artist.Artist`
+.. _Axis: :class:`matplotlib.axis.Axis`
 
 
 Grammar
@@ -333,12 +263,17 @@ subordinating conjunctive phrases.
 Formatting
 ==========
 
-It is useful to strive for consistency in the Matplotlib documentation. The
-following guidelines specify how to incorporate code and use appropriate
+The following guidelines specify how to incorporate code and use appropriate
 formatting for Matplotlib documentation.
 
-Code examples
--------------
+Code
+----
+
+Matplotlib is a Python library and follows the same standards for
+documentation.
+
+Comments
+^^^^^^^^
 Examples of Python code have comments before or on the same line.
 
 .. table::
@@ -359,7 +294,7 @@ Examples of Python code have comments before or on the same line.
    +---------------------------------------+---------------------------------+
 
 Outputs
--------
+^^^^^^^
 When generating visuals with Matplotlib using ``.py`` files in examples,
 display the visual with `matplotlib.pyplot.show` to display the visual.
 Keep the documentation clear of Python output lines.
@@ -382,20 +317,6 @@ Keep the documentation clear of Python output lines.
    |    ax.plot([1, 2, 3], [1, 2, 3])   |    ax.plot([1, 2, 3], [1, 2, 3])   |
    |    fig.show()                      |                                    |
    +------------------------------------+------------------------------------+
-
-Mathematical expressions
-------------------------
-Use Sphinx's built in math support:
-
-- **Inline math:** Use the ``:math:``
-  `role <https://www.sphinx-doc.org/en/master/usage/restructuredtext/roles.html#math>`__
-- **Math blocks:** Use the ``.. math::``
-  `directive <https://www.sphinx-doc.org/en/master/usage/restructuredtext/directives.html#math>`__
-
-In rare cases we want the rendering of the mathematical text in the
-documentation html to exactly match with the rendering of the mathematical
-expression in the Matplotlib figure. In these cases, you can use the
-`matplotlib.sphinxext.mathmpl` Sphinx extension. Usage is described in :doc:`../users/explain/text/mathtext`.
 
 reStructuredText
 ----------------
@@ -438,22 +359,41 @@ exclusively for performing actions in a determined order.
 
 Tables
 ^^^^^^
-Given the size of the table and length of each entry, use:
+Use ASCII tables with reStructuredText standards in organizing content.
+Markdown tables and the csv-table directive are not accepted.
 
-+-------------+-------------------------------+--------------------+
-|             | small table                   | large table        |
-+-------------+-------------------------------+--------------------+
-| short entry | `simple or grid table`_       | `grid table`_      |
-+-------------+-------------------------------+--------------------+
-| long entry  | `list table`_                 | `csv table`_       |
-+-------------+-------------------------------+--------------------+
+.. table::
+   :width: 100%
+   :widths: 50, 50
 
-For more information, see `rst tables <https://www.sphinx-doc.org/en/master/usage/restructuredtext/directives.html#tables>`_.
-
-.. _`simple or grid table`: https://www.sphinx-doc.org/en/master/usage/restructuredtext/basics.html#tables
-.. _`grid table`: https://docutils.sourceforge.io/docs/ref/rst/restructuredtext.html#grid-tables
-.. _`list table`: https://docutils.sourceforge.io/docs/ref/rst/directives.html#list-table
-.. _`csv table`: https://docutils.sourceforge.io/docs/ref/rst/directives.html#csv-table-1
+   +--------------------------------+----------------------------------------+
+   | Correct                        | Incorrect                              |
+   +================================+========================================+
+   | +----------+----------+        | ::                                     |
+   | | Correct  | Incorrect|        |                                        |
+   | +==========+==========+        |     | Correct | Incorrect |            |
+   | | OK       | Not OK   |        |     | ------- | --------- |            |
+   | +----------+----------+        |     | OK      | Not OK    |            |
+   |                                |                                        |
+   +--------------------------------+----------------------------------------+
+   | ::                             | ::                                     |
+   |                                |                                        |
+   |     +----------+----------+    |     .. csv-table::                     |
+   |     | Correct  | Incorrect|    |        :header: "correct", "incorrect" |
+   |     +==========+==========+    |        :widths: 10, 10                 |
+   |     | OK       | Not OK   |    |                                        |
+   |     +----------+----------+    |        "OK   ", "Not OK"               |
+   |                                |                                        |
+   +--------------------------------+                                        |
+   | ::                             |                                        |
+   |                                |                                        |
+   |     ===========  ===========   |                                        |
+   |       Correct     Incorrect    |                                        |
+   |     ===========  ===========   |                                        |
+   |     OK           Not OK        |                                        |
+   |     ===========  ===========   |                                        |
+   |                                |                                        |
+   +--------------------------------+----------------------------------------+
 
 
 Additional resources

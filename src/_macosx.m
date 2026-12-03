@@ -1,49 +1,40 @@
+#if  ! __has_feature(objc_arc)
+#error This file must be compiled with ARC. Use -fobjc-arc flag (or convert project to ARC).
+#endif
+
 #define PY_SSIZE_T_CLEAN
 #include <Cocoa/Cocoa.h>
 #include <ApplicationServices/ApplicationServices.h>
+#include <sys/socket.h>
 #include <Python.h>
+#include "mplutils.h"
 
-
-#if !__has_feature(objc_arc_fields)
-#error "The macOS backend requires ARC C struct fields support (objc_arc_fields)."
+#ifndef PYPY
+/* Remove this once Python is fixed: https://bugs.python.org/issue23237 */
+#define PYOSINPUTHOOK_REPETITIVE 1
 #endif
+
+/* Proper way to check for the OS X version we are compiling for, from
+ * https://developer.apple.com/library/archive/documentation/DeveloperTools/Conceptual/cross_development/Using/using.html
+
+ * Renamed symbols cause deprecation warnings, so define macros for the new
+ * names if we are compiling on an older SDK */
+#if __MAC_OS_X_VERSION_MIN_REQUIRED < 101400
+#define NSButtonTypeMomentaryLight           NSMomentaryLightButton
+#define NSButtonTypePushOnPushOff            NSPushOnPushOffButton
+#define NSBezelStyleShadowlessSquare         NSShadowlessSquareBezelStyle
+#define CGContext                            graphicsPort
+#endif
+
 
 /* Various NSApplicationDefined event subtypes */
 #define STOP_EVENT_LOOP 2
+#define WINDOW_CLOSING 3
 
 
-/* When calling into Objective-C from Python, wrap the calls with
-   BEGIN_OBJC_ENTRY and END_OBJC_ENTRY. This will set up an autorelease
-   pool as well as catch any Obj-C exceptions thrown. These macros
-   should be used for any call exposed to Python via the external module
-   interface.
-
-   To avoid undefined behavior, each END_OBJC_ENTRY should be followed
-   by a return statement which handles the rare case when an Objective-C
-   exception was thrown.
-
-   As a convenience, the RETURN_NULL_OR_NONE macro can be used for functions
-   that return a PyObject* */
-#define BEGIN_OBJC_ENTRY \
-    @autoreleasepool { @try {
-
-#define END_OBJC_ENTRY \
-    } @catch (NSException *e) { errSetException(e); } }
-
-#define RETURN_NULL_OR_NONE \
-    if (PyErr_Occurred()) { \
-        return NULL; \
-    } else { \
-        Py_RETURN_NONE; \
-    }
-
-
-/* Variable for our delegate since it needs a +1 reference count. */
-static id<NSApplicationDelegate> appDelegate = nil;
-
-/* Variables to keep track of state and window count for show() */
-static BOOL IsRunningFromShow = NO;
-static NSHashTable<NSWindow *> *FigureWindowHashTable = nil;
+/* Keep track of number of windows present
+   Needed to know when to stop the NSApp */
+static long FigureWindowCount = 0;
 
 /* Keep track of modifier key states for flagsChanged
    to keep track of press vs release */
@@ -58,125 +49,173 @@ static bool keyChangeControl = false;
 static bool keyChangeShift = false;
 static bool keyChangeOption = false;
 static bool keyChangeCapsLock = false;
-/* Keep track of the current mouse up/down state for open/closed cursor hand */
-static bool leftMouseGrabbing = false;
-// Global variable to store the original SIGINT handler
-static PyOS_sighandler_t originalSigintAction = NULL;
 
-// Convert an Objective-C exception into a Python RuntimeError
-static void errSetException(NSException *exception) {
-    PyErr_SetString(PyExc_RuntimeError, [[exception reason] UTF8String]);
+/* -------------------------- Helper function ---------------------------- */
+
+static void
+_stdin_callback(CFReadStreamRef stream, CFStreamEventType eventType, void* info)
+{
+    CFRunLoopRef runloop = info;
+    CFRunLoopStop(runloop);
 }
 
-// Stop the current app's run loop, sending an event to ensure it actually stops
-static void stopWithEvent() {
-    [NSApp stop: nil];
-    // Post an event to trigger the actual stopping.
-    // +[NSEvent otherEventWithType:...] is declared nullable but will not return
-    // nil for these constant, valid arguments; guard defensively anyway.
-    NSEvent* event = [NSEvent otherEventWithType: NSEventTypeApplicationDefined
-                                        location: NSZeroPoint
-                                   modifierFlags: 0
-                                       timestamp: 0
-                                    windowNumber: 0
-                                         context: nil
-                                         subtype: 0
-                                           data1: 0
-                                           data2: 0];
-    if (event) {
-        [NSApp postEvent: event atStart: YES];
-    }
+static int sigint_fd = -1;
+
+static void _sigint_handler(int sig)
+{
+    const char c = 'i';
+    write(sigint_fd, &c, 1);
 }
 
-// Signal handler for SIGINT, only argument matching for stopWithEvent
-static void handleSigint(int signal) {
-    stopWithEvent();
+static void _sigint_callback(CFSocketRef s,
+                             CFSocketCallBackType type,
+                             CFDataRef address,
+                             const void * data,
+                             void *info)
+{
+    char c;
+    int* interrupted = info;
+    CFSocketNativeHandle handle = CFSocketGetNative(s);
+    CFRunLoopRef runloop = CFRunLoopGetCurrent();
+    read(handle, &c, 1);
+    *interrupted = 1;
+    CFRunLoopStop(runloop);
 }
 
-// Helper function to flush all events.
-// This is needed in some instances to ensure e.g. that windows are properly closed.
-// It is used in the input hook as well as wrapped in a version callable from Python.
-static void flushEvents() {
-    while (true) {
-        @autoreleasepool {
-            NSEvent* event = [NSApp nextEventMatchingMask: NSEventMaskAny
-                                                untilDate: [NSDate distantPast]
-                                                   inMode: NSDefaultRunLoopMode
-                                                  dequeue: YES];
-            if (!event) {
-                break;
+static CGEventRef _eventtap_callback(
+    CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon)
+{
+    CFRunLoopRef runloop = refcon;
+    CFRunLoopStop(runloop);
+    return event;
+}
+
+static int wait_for_stdin(void)
+{
+    int interrupted = 0;
+    const UInt8 buffer[] = "/dev/fd/0";
+    const CFIndex n = (CFIndex)strlen((char*)buffer);
+    CFRunLoopRef runloop = CFRunLoopGetCurrent();
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault,
+                                                           buffer,
+                                                           n,
+                                                           false);
+    CFReadStreamRef stream = CFReadStreamCreateWithFile(kCFAllocatorDefault,
+                                                        url);
+    CFRelease(url);
+
+    CFReadStreamOpen(stream);
+#ifdef PYOSINPUTHOOK_REPETITIVE
+    if (!CFReadStreamHasBytesAvailable(stream))
+    /* This is possible because of how PyOS_InputHook is called from Python */
+#endif
+    {
+        int error;
+        int channel[2];
+        CFSocketRef sigint_socket = NULL;
+        PyOS_sighandler_t py_sigint_handler = NULL;
+        CFStreamClientContext clientContext = {0, NULL, NULL, NULL, NULL};
+        clientContext.info = runloop;
+        CFReadStreamSetClient(stream,
+                              kCFStreamEventHasBytesAvailable,
+                              _stdin_callback,
+                              &clientContext);
+        CFReadStreamScheduleWithRunLoop(stream, runloop, kCFRunLoopDefaultMode);
+        error = socketpair(AF_UNIX, SOCK_STREAM, 0, channel);
+        if (!error) {
+            CFSocketContext context;
+            context.version = 0;
+            context.info = &interrupted;
+            context.retain = NULL;
+            context.release = NULL;
+            context.copyDescription = NULL;
+            fcntl(channel[0], F_SETFL, O_WRONLY | O_NONBLOCK);
+            sigint_socket = CFSocketCreateWithNative(
+                kCFAllocatorDefault,
+                channel[1],
+                kCFSocketReadCallBack,
+                _sigint_callback,
+                &context);
+            if (sigint_socket) {
+                CFRunLoopSourceRef source = CFSocketCreateRunLoopSource(
+                    kCFAllocatorDefault, sigint_socket, 0);
+                CFRelease(sigint_socket);
+                if (source) {
+                    CFRunLoopAddSource(runloop, source, kCFRunLoopDefaultMode);
+                    CFRelease(source);
+                    sigint_fd = channel[0];
+                    py_sigint_handler = PyOS_setsig(SIGINT, _sigint_handler);
+                }
             }
-            [NSApp sendEvent:event];
+        }
+
+        NSEvent* event;
+        while (true) {
+            while (true) {
+                event = [NSApp nextEventMatchingMask: NSEventMaskAny
+                                           untilDate: [NSDate distantPast]
+                                              inMode: NSDefaultRunLoopMode
+                                             dequeue: YES];
+                if (!event) { break; }
+                [NSApp sendEvent: event];
+            }
+            CFRunLoopRun();
+            if (interrupted || CFReadStreamHasBytesAvailable(stream)) { break; }
+        }
+
+        if (py_sigint_handler) { PyOS_setsig(SIGINT, py_sigint_handler); }
+        CFReadStreamUnscheduleFromRunLoop(
+            stream, runloop, kCFRunLoopCommonModes);
+        if (sigint_socket) { CFSocketInvalidate(sigint_socket); }
+        if (!error) {
+            close(channel[0]);
+            close(channel[1]);
         }
     }
-}
-
-static int wait_for_stdin() {
-    BEGIN_OBJC_ENTRY
-
-    // Short circuit if no windows are active
-    // Rely on Python's input handling to manage CPU usage
-    // This queries the NSApp, rather than using our FigureWindowHashTable because that is modified when events still
-    // need to be processed to properly close the windows.
-    @autoreleasepool {
-        if (![[NSApp windows] count]) {
-            flushEvents();
-            return 1;
-        }
+    CFReadStreamClose(stream);
+    CFRelease(stream);
+    if (interrupted) {
+        errno = EINTR;
+        raise(SIGINT);
+        return -1;
     }
-
-    // Set up a SIGINT handler to interrupt the event loop if ctrl+c comes in too
-    originalSigintAction = PyOS_setsig(SIGINT, handleSigint);
-
-    // Create an NSFileHandle for standard input
-    NSFileHandle *stdinHandle = [NSFileHandle fileHandleWithStandardInput];
-
-
-    // Register for data available notifications on standard input
-    id notificationID = [[NSNotificationCenter defaultCenter] addObserverForName: NSFileHandleDataAvailableNotification
-                                                                          object: stdinHandle
-                                                                           queue: [NSOperationQueue mainQueue] // Use the main queue
-                                                                      usingBlock: ^(NSNotification *notification) {stopWithEvent();}
-    ];
-
-    // Wait in the background for anything that happens to stdin
-    [stdinHandle waitForDataInBackgroundAndNotify];
-
-    // Run the application's event loop, which will be interrupted on stdin or SIGINT
-    [NSApp run];
-
-    // Remove the input handler as an observer
-    [[NSNotificationCenter defaultCenter] removeObserver: notificationID];
-
-
-    // Restore the original SIGINT handler upon exiting the function
-    PyOS_setsig(SIGINT, originalSigintAction);
-
     return 1;
-
-    END_OBJC_ENTRY
-    return 0;
 }
 
 /* ---------------------------- Cocoa classes ---------------------------- */
-@interface MatplotlibAppDelegate : NSObject <NSApplicationDelegate>
-- (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)app;
+
+@interface WindowServerConnectionManager : NSObject
+{
+}
++ (WindowServerConnectionManager*)sharedManager;
+- (void)launch:(NSNotification*)notification;
 @end
 
 @interface Window : NSWindow
+{   PyObject* manager;
+}
+- (Window*)initWithContentRect:(NSRect)rect styleMask:(unsigned int)mask backing:(NSBackingStoreType)bufferingType defer:(BOOL)deferCreation withManager: (PyObject*)theManager;
 - (NSRect)constrainFrameRect:(NSRect)rect toScreen:(NSScreen*)screen;
-@property (nonatomic, assign) PyObject* manager;
+- (BOOL)closeButtonPressed;
+- (void)dealloc;
 @end
 
 @interface View : NSView <NSWindowDelegate>
-{   NSRect rubberband;
+{   PyObject* canvas;
+    NSRect rubberband;
+    NSTrackingRectTag tracking;
     @public double device_scale;
 }
+- (void)dealloc;
 - (void)drawRect:(NSRect)rect;
 - (void)updateDevicePixelRatio:(double)scale;
 - (void)windowDidChangeBackingProperties:(NSNotification*)notification;
 - (void)windowDidResize:(NSNotification*)notification;
-- (instancetype)initWithFrame:(NSRect)rect;
+- (View*)initWithFrame:(NSRect)rect;
+- (void)setCanvas: (PyObject*)newCanvas;
+- (void)windowWillClose:(NSNotification*)notification;
+- (BOOL)windowShouldClose:(NSNotification*)notification;
+- (BOOL)isFlipped;
 - (void)mouseEntered:(NSEvent*)event;
 - (void)mouseExited:(NSEvent*)event;
 - (void)mouseDown:(NSEvent*)event;
@@ -191,13 +230,12 @@ static int wait_for_stdin() {
 - (void)otherMouseDragged:(NSEvent*)event;
 - (void)setRubberband:(NSRect)rect;
 - (void)removeRubberband;
-- (NSString*)convertKeyEvent:(NSEvent*)event;
+- (const char*)convertKeyEvent:(NSEvent*)event;
 - (void)keyDown:(NSEvent*)event;
 - (void)keyUp:(NSEvent*)event;
 - (void)scrollWheel:(NSEvent *)event;
 - (BOOL)acceptsFirstResponder;
 - (void)flagsChanged:(NSEvent*)event;
-@property (nonatomic, assign) PyObject* canvas;
 @end
 
 /* ---------------------------- Python classes ---------------------------- */
@@ -216,30 +254,19 @@ static void gil_call_method(PyObject* obj, const char* name)
     PyGILState_Release(gstate);
 }
 
-void process_event(char const* cls_name, char const* fmt, ...)
-{
-    PyGILState_STATE gstate = PyGILState_Ensure();
-    PyObject* module = NULL, * cls = NULL,
-            * args = NULL, * kwargs = NULL,
-            * event = NULL, * result = NULL;
-    va_list argp;
-    va_start(argp, fmt);
-    if (!(module = PyImport_ImportModule("matplotlib.backend_bases"))
-        || !(cls = PyObject_GetAttrString(module, cls_name))
-        || !(args = PyTuple_New(0))
-        || !(kwargs = Py_VaBuildValue(fmt, argp))
-        || !(event = PyObject_Call(cls, args, kwargs))
-        || !(result = PyObject_CallMethod(event, "_process", ""))) {
-        PyErr_Print();
-    }
-    va_end(argp);
-    Py_XDECREF(module);
-    Py_XDECREF(cls);
-    Py_XDECREF(args);
-    Py_XDECREF(kwargs);
-    Py_XDECREF(event);
-    Py_XDECREF(result);
-    PyGILState_Release(gstate);
+#define PROCESS_EVENT(cls_name, fmt, ...) \
+{ \
+    PyGILState_STATE gstate = PyGILState_Ensure(); \
+    PyObject* module = NULL, * event = NULL, * result = NULL; \
+    if (!(module = PyImport_ImportModule("matplotlib.backend_bases")) \
+        || !(event = PyObject_CallMethod(module, cls_name, fmt, __VA_ARGS__)) \
+        || !(result = PyObject_CallMethod(event, "_process", ""))) { \
+        PyErr_Print(); \
+    } \
+    Py_XDECREF(module); \
+    Py_XDECREF(event); \
+    Py_XDECREF(result); \
+    PyGILState_Release(gstate); \
 }
 
 static bool backend_inited = false;
@@ -250,59 +277,30 @@ static void lazy_init(void) {
 
     NSApp = [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-    appDelegate = [[MatplotlibAppDelegate alloc] init];
-    [NSApp setDelegate:appDelegate];
 
-    // Run our own event loop while waiting for stdin on the Python side
-    // this is needed to keep the application responsive while waiting for input
+#ifndef PYPY
+    /* TODO: remove ifndef after the new PyPy with the PyOS_InputHook implementation
+    get released: https://bitbucket.org/pypy/pypy/commits/caaf91a */
     PyOS_InputHook = wait_for_stdin;
+#endif
+
+    WindowServerConnectionManager* connectionManager = [WindowServerConnectionManager sharedManager];
+    NSWorkspace* workspace = [NSWorkspace sharedWorkspace];
+    NSNotificationCenter* notificationCenter = [workspace notificationCenter];
+    [notificationCenter addObserver: connectionManager
+                           selector: @selector(launch:)
+                               name: NSWorkspaceDidLaunchApplicationNotification
+                             object: nil];
 }
 
 static PyObject*
 event_loop_is_running(PyObject* self)
 {
-    BEGIN_OBJC_ENTRY
-
     if (backend_inited) {
         Py_RETURN_TRUE;
     } else {
         Py_RETURN_FALSE;
     }
-
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
-}
-
-static PyObject*
-wake_on_fd_write(PyObject* unused, PyObject* args)
-{
-    BEGIN_OBJC_ENTRY
-    int fd;
-    if (!PyArg_ParseTuple(args, "i", &fd)) { return NULL; }
-    NSFileHandle* fh = [[NSFileHandle alloc] initWithFileDescriptor: fd];
-    __block id notificationID = [[NSNotificationCenter defaultCenter]
-        addObserverForName: NSFileHandleDataAvailableNotification
-                    object: fh
-                     queue: nil
-                usingBlock: ^(NSNotification* note) {
-                    NSFileHandle* strongFileHandle __attribute__((unused)) = fh;
-                    PyGILState_STATE gstate = PyGILState_Ensure();
-                    PyErr_CheckSignals();
-                    PyGILState_Release(gstate);
-                    [[NSNotificationCenter defaultCenter] removeObserver:notificationID];
-                }];
-    [fh waitForDataInBackgroundAndNotify];
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
-}
-
-static PyObject*
-stop(PyObject* self, PyObject* _ /* ignored */)
-{
-    BEGIN_OBJC_ENTRY
-    stopWithEvent();
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
 }
 
 static CGFloat _get_device_scale(CGContextRef cr)
@@ -311,68 +309,9 @@ static CGFloat _get_device_scale(CGContextRef cr)
     return pixelSize.width;
 }
 
-bool mpl_check_button(bool present, PyObject* set, char const* name) {
-    PyObject* module = NULL, * cls = NULL, * button = NULL;
-    bool failed = (
-        present
-        && (!(module = PyImport_ImportModule("matplotlib.backend_bases"))
-            || !(cls = PyObject_GetAttrString(module, "MouseButton"))
-            || !(button = PyObject_GetAttrString(cls, name))
-            || PySet_Add(set, button)));
-    Py_XDECREF(module);
-    Py_XDECREF(cls);
-    Py_XDECREF(button);
-    return failed;
-}
-
-PyObject* mpl_buttons()
-{
-    PyGILState_STATE gstate = PyGILState_Ensure();
-    PyObject* set = NULL;
-    NSUInteger buttons = [NSEvent pressedMouseButtons];
-
-    if (!(set = PySet_New(NULL))
-        || mpl_check_button(buttons & (1 << 0), set, "LEFT")
-        || mpl_check_button(buttons & (1 << 1), set, "RIGHT")
-        || mpl_check_button(buttons & (1 << 2), set, "MIDDLE")
-        || mpl_check_button(buttons & (1 << 3), set, "BACK")
-        || mpl_check_button(buttons & (1 << 4), set, "FORWARD")) {
-        Py_CLEAR(set);  // On failure, return NULL with an exception set.
-    }
-    PyGILState_Release(gstate);
-    return set;
-}
-
-bool mpl_check_modifier(bool present, PyObject* list, char const* name)
-{
-    PyObject* py_name = NULL;
-    bool failed = (
-        present
-        && (!(py_name = PyUnicode_FromString(name))
-            || (PyList_Append(list, py_name))));
-    Py_XDECREF(py_name);
-    return failed;
-}
-
-PyObject* mpl_modifiers(NSEvent* event)
-{
-    PyGILState_STATE gstate = PyGILState_Ensure();
-    PyObject* list = NULL;
-    NSUInteger modifiers = [event modifierFlags];
-    if (!(list = PyList_New(0))
-        || mpl_check_modifier(modifiers & NSEventModifierFlagControl, list, "ctrl")
-        || mpl_check_modifier(modifiers & NSEventModifierFlagOption, list, "alt")
-        || mpl_check_modifier(modifiers & NSEventModifierFlagShift, list, "shift")
-        || mpl_check_modifier(modifiers & NSEventModifierFlagCommand, list, "cmd")) {
-        Py_CLEAR(list);  // On failure, return NULL with an exception set.
-    }
-    PyGILState_Release(gstate);
-    return list;
-}
-
 typedef struct {
     PyObject_HEAD
-    __strong View* view;
+    View* view;
 } FigureCanvas;
 
 static PyTypeObject FigureCanvasType;
@@ -380,22 +319,20 @@ static PyTypeObject FigureCanvasType;
 static PyObject*
 FigureCanvas_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    BEGIN_OBJC_ENTRY
-
     lazy_init();
     FigureCanvas *self = (FigureCanvas*)type->tp_alloc(type, 0);
+    if (!self) { return NULL; }
+    self->view = [View alloc];
     return (PyObject*)self;
-
-    END_OBJC_ENTRY
-    return NULL;
 }
 
 static int
 FigureCanvas_init(FigureCanvas *self, PyObject *args, PyObject *kwds)
 {
-    BEGIN_OBJC_ENTRY
-    View *view;
-    NSTrackingArea *trackingArea;
+    if (!self->view) {
+        PyErr_SetString(PyExc_RuntimeError, "NSView* is NULL");
+        return -1;
+    }
     PyObject *builtins = NULL,
              *super_obj = NULL,
              *super_init = NULL,
@@ -414,35 +351,29 @@ FigureCanvas_init(FigureCanvas *self, PyObject *args, PyObject *kwds)
         goto exit;
     }
     NSRect rect = NSMakeRect(0.0, 0.0, width, height);
-    view = [[View alloc] initWithFrame: rect];
-    view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    self->view = [self->view initWithFrame: rect];
+    self->view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     int opts = (NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
                 NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect);
-    trackingArea = [[NSTrackingArea alloc] initWithRect: rect
-                                                options: opts
-                                                  owner: view
-                                               userInfo: nil];
-    [view addTrackingArea:trackingArea];
-    [view setCanvas: (PyObject*)self];
-    self->view = view;
+    [self->view addTrackingArea: [
+        [NSTrackingArea alloc] initWithRect: rect
+                                    options: opts
+                                      owner: self->view
+                                   userInfo: nil]];
+    [self->view setCanvas: (PyObject*)self];
 
 exit:
     Py_XDECREF(super_obj);
     Py_XDECREF(super_init);
     Py_XDECREF(init_res);
     Py_XDECREF(wh);
-
-    END_OBJC_ENTRY
     return PyErr_Occurred() ? -1 : 0;
 }
 
 static void
 FigureCanvas_dealloc(FigureCanvas* self)
 {
-    BEGIN_OBJC_ENTRY
     [self->view setCanvas: NULL];
-    self->view = nil;
-    END_OBJC_ENTRY
     Py_TYPE(self)->tp_free((PyObject*)self);
 }
 
@@ -456,61 +387,42 @@ FigureCanvas_repr(FigureCanvas* self)
 static PyObject*
 FigureCanvas_update(FigureCanvas* self)
 {
-    BEGIN_OBJC_ENTRY
     [self->view setNeedsDisplay: YES];
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE;
+    Py_RETURN_NONE;
 }
 
 static PyObject*
 FigureCanvas_flush_events(FigureCanvas* self)
 {
-    BEGIN_OBJC_ENTRY
-    // We run the app, matching any events that are waiting in the queue
-    // to process, breaking out of the loop when no events remain and
-    // displaying the canvas if needed.
-    Py_BEGIN_ALLOW_THREADS
-
-    flushEvents();
-
-    Py_END_ALLOW_THREADS
-
+    // We need to allow the runloop to run very briefly
+    // to allow the view to be displayed when used in a fast updating animation
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.0]];
     [self->view displayIfNeeded];
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    Py_RETURN_NONE;
 }
 
 static PyObject*
 FigureCanvas_set_cursor(PyObject* unused, PyObject* args)
 {
-    BEGIN_OBJC_ENTRY
     int i;
     if (!PyArg_ParseTuple(args, "i", &i)) { return NULL; }
     switch (i) {
       case 1: [[NSCursor arrowCursor] set]; break;
       case 2: [[NSCursor pointingHandCursor] set]; break;
       case 3: [[NSCursor crosshairCursor] set]; break;
-      case 4:
-        if (leftMouseGrabbing) {
-            [[NSCursor closedHandCursor] set];
-        } else {
-            [[NSCursor openHandCursor] set];
-        }
-        break;
-      /* macOS handles busy state itself so no need to set a cursor here */
+      case 4: [[NSCursor openHandCursor] set]; break;
+      /* OSX handles busy state itself so no need to set a cursor here */
       case 5: break;
       case 6: [[NSCursor resizeLeftRightCursor] set]; break;
       case 7: [[NSCursor resizeUpDownCursor] set]; break;
       default: return NULL;
     }
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    Py_RETURN_NONE;
 }
 
 static PyObject*
 FigureCanvas_set_rubberband(FigureCanvas* self, PyObject *args)
 {
-    BEGIN_OBJC_ENTRY
     View* view = self->view;
     if (!view) {
         PyErr_SetString(PyExc_RuntimeError, "NSView* is NULL");
@@ -527,23 +439,19 @@ FigureCanvas_set_rubberband(FigureCanvas* self, PyObject *args)
     NSRect rubberband = NSMakeRect(x0 < x1 ? x0 : x1, y0 < y1 ? y0 : y1,
                                    abs(x1 - x0), abs(y1 - y0));
     [view setRubberband: rubberband];
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    Py_RETURN_NONE;
 }
 
 static PyObject*
 FigureCanvas_remove_rubberband(FigureCanvas* self)
 {
-    BEGIN_OBJC_ENTRY
     [self->view removeRubberband];
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    Py_RETURN_NONE;
 }
 
 static PyObject*
-FigureCanvas__start_event_loop(FigureCanvas* self, PyObject* args, PyObject* keywords)
+FigureCanvas_start_event_loop(FigureCanvas* self, PyObject* args, PyObject* keywords)
 {
-    BEGIN_OBJC_ENTRY
     float timeout = 0.0;
 
     static char* kwlist[] = {"timeout", NULL};
@@ -551,34 +459,63 @@ FigureCanvas__start_event_loop(FigureCanvas* self, PyObject* args, PyObject* key
         return NULL;
     }
 
-    Py_BEGIN_ALLOW_THREADS
+    int error;
+    int interrupted = 0;
+    int channel[2];
+    CFSocketRef sigint_socket = NULL;
+    PyOS_sighandler_t py_sigint_handler = NULL;
+
+    CFRunLoopRef runloop = CFRunLoopGetCurrent();
+
+    error = pipe(channel);
+    if (!error) {
+        CFSocketContext context = {0, NULL, NULL, NULL, NULL};
+        fcntl(channel[1], F_SETFL, O_WRONLY | O_NONBLOCK);
+
+        context.info = &interrupted;
+        sigint_socket = CFSocketCreateWithNative(kCFAllocatorDefault,
+                                                 channel[0],
+                                                 kCFSocketReadCallBack,
+                                                 _sigint_callback,
+                                                 &context);
+        if (sigint_socket) {
+            CFRunLoopSourceRef source = CFSocketCreateRunLoopSource(
+                kCFAllocatorDefault, sigint_socket, 0);
+            CFRelease(sigint_socket);
+            if (source) {
+                CFRunLoopAddSource(runloop, source, kCFRunLoopDefaultMode);
+                CFRelease(source);
+                sigint_fd = channel[1];
+                py_sigint_handler = PyOS_setsig(SIGINT, _sigint_handler);
+            }
+        }
+        else
+            close(channel[0]);
+    }
 
     NSDate* date =
         (timeout > 0.0) ? [NSDate dateWithTimeIntervalSinceNow: timeout]
                         : [NSDate distantFuture];
-    while (true) {
-        @autoreleasepool {
-            NSEvent* event = [NSApp nextEventMatchingMask: NSEventMaskAny
-                                                untilDate: date
-                                                   inMode: NSDefaultRunLoopMode
-                                                  dequeue: YES];
-            if (!event || [event type]==NSEventTypeApplicationDefined) { break; }
-            [NSApp sendEvent: event];
-        }
+    while (true)
+    {   NSEvent* event = [NSApp nextEventMatchingMask: NSEventMaskAny
+                                            untilDate: date
+                                               inMode: NSDefaultRunLoopMode
+                                              dequeue: YES];
+       if (!event || [event type]==NSEventTypeApplicationDefined) { break; }
+       [NSApp sendEvent: event];
     }
 
-    Py_END_ALLOW_THREADS
+    if (py_sigint_handler) { PyOS_setsig(SIGINT, py_sigint_handler); }
+    if (sigint_socket) { CFSocketInvalidate(sigint_socket); }
+    if (!error) { close(channel[1]); }
+    if (interrupted) { raise(SIGINT); }
 
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    Py_RETURN_NONE;
 }
 
 static PyObject*
 FigureCanvas_stop_event_loop(FigureCanvas* self)
 {
-    BEGIN_OBJC_ENTRY
-    // +[NSEvent otherEventWithType:...] is declared nullable but will not return
-    // nil for these constant, valid arguments; guard defensively anyway.
     NSEvent* event = [NSEvent otherEventWithType: NSEventTypeApplicationDefined
                                         location: NSZeroPoint
                                    modifierFlags: 0
@@ -588,25 +525,20 @@ FigureCanvas_stop_event_loop(FigureCanvas* self)
                                          subtype: STOP_EVENT_LOOP
                                            data1: 0
                                            data2: 0];
-    if (event) {
-        [NSApp postEvent: event atStart: true];
-    }
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    [NSApp postEvent: event atStart: true];
+    Py_RETURN_NONE;
 }
 
 static PyTypeObject FigureCanvasType = {
     PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "matplotlib.backends._macosx.FigureCanvas",
-    .tp_doc = PyDoc_STR("A FigureCanvas object wraps a Cocoa NSView object."),
+    .tp_name = "_macosx.FigureCanvas",
     .tp_basicsize = sizeof(FigureCanvas),
-    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-
-    .tp_new = (newfunc)FigureCanvas_new,
-    .tp_init = (initproc)FigureCanvas_init,
     .tp_dealloc = (destructor)FigureCanvas_dealloc,
     .tp_repr = (reprfunc)FigureCanvas_repr,
-
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_init = (initproc)FigureCanvas_init,
+    .tp_new = (newfunc)FigureCanvas_new,
+    .tp_doc = "A FigureCanvas object wraps a Cocoa NSView object.",
     .tp_methods = (PyMethodDef[]){
         {"update",
          (PyCFunction)FigureCanvas_update,
@@ -619,17 +551,17 @@ static PyTypeObject FigureCanvasType = {
         {"set_cursor",
          (PyCFunction)FigureCanvas_set_cursor,
          METH_VARARGS,
-         PyDoc_STR("Set the active cursor.")},
+         "Set the active cursor."},
         {"set_rubberband",
          (PyCFunction)FigureCanvas_set_rubberband,
          METH_VARARGS,
-         PyDoc_STR("Specify a new rubberband rectangle and invalidate it.")},
+         "Specify a new rubberband rectangle and invalidate it."},
         {"remove_rubberband",
          (PyCFunction)FigureCanvas_remove_rubberband,
          METH_NOARGS,
-         PyDoc_STR("Remove the current rubberband rectangle.")},
-        {"_start_event_loop",
-         (PyCFunction)FigureCanvas__start_event_loop,
+         "Remove the current rubberband rectangle."},
+        {"start_event_loop",
+         (PyCFunction)FigureCanvas_start_event_loop,
          METH_KEYWORDS | METH_VARARGS,
          NULL},  // docstring inherited
         {"stop_event_loop",
@@ -640,41 +572,29 @@ static PyTypeObject FigureCanvasType = {
     },
 };
 
-static PyTypeObject FigureManagerType;  // forward declaration, needed in destroy()
-
 typedef struct {
     PyObject_HEAD
-    __strong Window* window;
+    Window* window;
 } FigureManager;
 
 static PyObject*
 FigureManager_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    BEGIN_OBJC_ENTRY
-    if (![NSThread isMainThread]) {
-        PyErr_SetString(
-            PyExc_RuntimeError,
-            "Cannot create a GUI FigureManager outside the main thread "
-            "using the MacOS backend. Use a non-interactive "
-            "backend like 'agg' to make plots on worker threads."
-        );
-        return NULL;
-    }
-
     lazy_init();
+    Window* window = [Window alloc];
+    if (!window) { return NULL; }
     FigureManager *self = (FigureManager*)type->tp_alloc(type, 0);
     if (!self) {
         return NULL;
     }
+    self->window = window;
+    ++FigureWindowCount;
     return (PyObject*)self;
-    END_OBJC_ENTRY
-    return NULL;
 }
 
 static int
 FigureManager_init(FigureManager *self, PyObject *args, PyObject *kwds)
 {
-    BEGIN_OBJC_ENTRY
     PyObject* canvas;
     if (!PyArg_ParseTuple(args, "O", &canvas)) {
         return -1;
@@ -696,50 +616,21 @@ FigureManager_init(FigureManager *self, PyObject *args, PyObject *kwds)
 
     NSRect rect = NSMakeRect( /* x */ 100, /* y */ 350, width, height);
 
-    Window* window = [[Window alloc] initWithContentRect: rect
-                                               styleMask: NSWindowStyleMaskTitled
-                                                        | NSWindowStyleMaskClosable
-                                                        | NSWindowStyleMaskResizable
-                                                        | NSWindowStyleMaskMiniaturizable
-                                                 backing: NSBackingStoreBuffered
-                                                   defer: YES];
+    self->window = [self->window initWithContentRect: rect
+                                         styleMask: NSWindowStyleMaskTitled
+                                                  | NSWindowStyleMaskClosable
+                                                  | NSWindowStyleMaskResizable
+                                                  | NSWindowStyleMaskMiniaturizable
+                                           backing: NSBackingStoreBuffered
+                                             defer: YES
+                                       withManager: (PyObject*)self];
+    Window* window = self->window;
     [window setDelegate: view];
-    [window setManager: (PyObject*)self];
     [window makeFirstResponder: view];
-    [window setReleasedWhenClosed:NO];
     [[window contentView] addSubview: view];
     [view updateDevicePixelRatio: [window backingScaleFactor]];
 
-    self->window = window;
-
-    if (!FigureWindowHashTable) {
-        FigureWindowHashTable = [NSHashTable weakObjectsHashTable];
-    }
-    [FigureWindowHashTable addObject:window];
-
-    END_OBJC_ENTRY
     return 0;
-}
-
-static PyObject*
-FigureManager__set_window_mode(FigureManager* self, PyObject* args)
-{
-    BEGIN_OBJC_ENTRY
-    const char* window_mode;
-    if (!PyArg_ParseTuple(args, "s", &window_mode) || !self->window) {
-        return NULL;
-    }
-
-    NSString* window_mode_str = [NSString stringWithUTF8String: window_mode];
-    if ([window_mode_str isEqualToString: @"tab"]) {
-        [self->window setTabbingMode: NSWindowTabbingModePreferred];
-    } else if ([window_mode_str isEqualToString: @"window"]) {
-        [self->window setTabbingMode: NSWindowTabbingModeDisallowed];
-    } else { // system settings
-        [self->window setTabbingMode: NSWindowTabbingModeAutomatic];
-    }
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
 }
 
 static PyObject*
@@ -750,79 +641,36 @@ FigureManager_repr(FigureManager* self)
 }
 
 static void
-FigureManager__closeAndClearWindow(FigureManager* self)
-{
-    if (self->window) {
-        [self->window close];
-        [self->window setDelegate:nil];
-        [self->window setManager:NULL];
-        [FigureWindowHashTable removeObject:self->window];
-
-        self->window = nil;
-        if ([FigureWindowHashTable count] == 0 && IsRunningFromShow) {
-            [NSApp stop:nil];
-        }
-    }
-}
-
-static void
 FigureManager_dealloc(FigureManager* self)
 {
-    BEGIN_OBJC_ENTRY
-    FigureManager__closeAndClearWindow(self);
-    END_OBJC_ENTRY
+    [self->window close];
     Py_TYPE(self)->tp_free((PyObject*)self);
 }
 
 static PyObject*
 FigureManager__show(FigureManager* self)
 {
-    BEGIN_OBJC_ENTRY
     [self->window makeKeyAndOrderFront: nil];
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    Py_RETURN_NONE;
 }
 
 static PyObject*
 FigureManager__raise(FigureManager* self)
 {
-    BEGIN_OBJC_ENTRY
     [self->window orderFrontRegardless];
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    Py_RETURN_NONE;
 }
 
 static PyObject*
 FigureManager_destroy(FigureManager* self)
 {
-    BEGIN_OBJC_ENTRY
-    FigureManager__closeAndClearWindow(self);
-
-    // call super(self, FigureManager).destroy() - it seems we need the
-    // explicit arguments, and just super() doesn't work in the C API.
-    PyObject *super_obj = PyObject_CallFunctionObjArgs(
-        (PyObject *)&PySuper_Type,
-        (PyObject *)&FigureManagerType,
-        self,
-        NULL
-    );
-    if (super_obj == NULL) {
-        return NULL; // error
-    }
-    PyObject *result = PyObject_CallMethod(super_obj, "destroy", NULL);
-    Py_DECREF(super_obj);
-    if (result == NULL) {
-        return NULL; // error
-    }
-    Py_DECREF(result);
-
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    [self->window close];
+    self->window = NULL;
+    Py_RETURN_NONE;
 }
 
 static PyObject*
 FigureManager_set_icon(PyObject* null, PyObject* args) {
-    BEGIN_OBJC_ENTRY
     PyObject* icon_path;
     if (!PyArg_ParseTuple(args, "O&", &PyUnicode_FSDecoder, &icon_path)) {
         return NULL;
@@ -832,63 +680,63 @@ FigureManager_set_icon(PyObject* null, PyObject* args) {
         Py_DECREF(icon_path);
         return NULL;
     }
-
-    NSString* ns_icon_path = [NSString stringWithUTF8String: icon_path_ptr];
-    Py_DECREF(icon_path);
-    if (!ns_icon_path) {
-        PyErr_SetString(PyExc_RuntimeError, "Could not convert to NSString*");
-        return NULL;
+    @autoreleasepool {
+        NSString* ns_icon_path = [NSString stringWithUTF8String: icon_path_ptr];
+        Py_DECREF(icon_path);
+        if (!ns_icon_path) {
+            PyErr_SetString(PyExc_RuntimeError, "Could not convert to NSString*");
+            return NULL;
+        }
+        NSImage* image = [[NSImage alloc] initByReferencingFile: ns_icon_path];
+        if (!image) {
+            PyErr_SetString(PyExc_RuntimeError, "Could not create NSImage*");
+            return NULL;
+        }
+        if (!image.valid) {
+            PyErr_SetString(PyExc_RuntimeError, "Image is not valid");
+            return NULL;
+        }
+        @try {
+          NSApplication* app = [NSApplication sharedApplication];
+          app.applicationIconImage = image;
+        }
+        @catch (NSException* exception) {
+            PyErr_SetString(PyExc_RuntimeError, exception.reason.UTF8String);
+            return NULL;
+        }
     }
-    NSImage* image = [[NSImage alloc] initByReferencingFile: ns_icon_path];
-    if (!image) {
-        PyErr_SetString(PyExc_RuntimeError, "Could not create NSImage*");
-        return NULL;
-    }
-    if (!image.valid) {
-        PyErr_SetString(PyExc_RuntimeError, "Image is not valid");
-        return NULL;
-    }
-
-    NSApplication* app = [NSApplication sharedApplication];
-    app.applicationIconImage = image;
-
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    Py_RETURN_NONE;
 }
 
 static PyObject*
 FigureManager_set_window_title(FigureManager* self,
                                PyObject *args, PyObject *kwds)
 {
-    BEGIN_OBJC_ENTRY
     const char* title;
     if (!PyArg_ParseTuple(args, "s", &title)) {
         return NULL;
     }
-    // PyArg_ParseTuple "s" guarantees valid UTF-8, so stringWithUTF8String: will
-    // not return nil here; the nullable annotation is a false positive.
-    // NOLINTNEXTLINE(clang-analyzer-nullability.NullablePassedToNonnull)
-    [self->window setTitle: [NSString stringWithUTF8String: title]];
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    NSString* ns_title = [[NSString alloc]
+                          initWithCString: title
+                          encoding: NSUTF8StringEncoding];
+    [self->window setTitle: ns_title];
+    Py_RETURN_NONE;
 }
 
 static PyObject*
 FigureManager_get_window_title(FigureManager* self)
 {
-    BEGIN_OBJC_ENTRY
     NSString* title = [self->window title];
     if (title) {
         return PyUnicode_FromString([title UTF8String]);
+    } else {
+        Py_RETURN_NONE;
     }
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
 }
 
 static PyObject*
 FigureManager_resize(FigureManager* self, PyObject *args, PyObject *kwds)
 {
-    BEGIN_OBJC_ENTRY
     int width, height;
     if (!PyArg_ParseTuple(args, "ii", &width, &height)) {
         return NULL;
@@ -901,31 +749,26 @@ FigureManager_resize(FigureManager* self, PyObject *args, PyObject *kwds)
         // 36 comes from hard-coded size of toolbar later in code
         [window setContentSize: NSMakeSize(width, height + 36.)];
     }
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    Py_RETURN_NONE;
 }
 
 static PyObject*
 FigureManager_full_screen_toggle(FigureManager* self)
 {
-    BEGIN_OBJC_ENTRY
     [self->window toggleFullScreen: nil];
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    Py_RETURN_NONE;
 }
 
 static PyTypeObject FigureManagerType = {
     PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "matplotlib.backends._macosx.FigureManager",
-    .tp_doc = PyDoc_STR("A FigureManager object wraps a Cocoa NSWindow object."),
+    .tp_name = "_macosx.FigureManager",
     .tp_basicsize = sizeof(FigureManager),
-    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-
-    .tp_new = (newfunc)FigureManager_new,
-    .tp_init = (initproc)FigureManager_init,
     .tp_dealloc = (destructor)FigureManager_dealloc,
     .tp_repr = (reprfunc)FigureManager_repr,
-
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_init = (initproc)FigureManager_init,
+    .tp_new = (newfunc)FigureManager_new,
+    .tp_doc = "A FigureManager object wraps a Cocoa NSWindow object.",
     .tp_methods = (PyMethodDef[]){  // All docstrings are inherited.
         {"_show",
          (PyCFunction)FigureManager__show,
@@ -936,14 +779,10 @@ static PyTypeObject FigureManagerType = {
         {"destroy",
          (PyCFunction)FigureManager_destroy,
          METH_NOARGS},
-        {"_set_window_mode",
-         (PyCFunction)FigureManager__set_window_mode,
-         METH_VARARGS,
-         PyDoc_STR("Set the window open mode (system, tab, window)")},
         {"set_icon",
          (PyCFunction)FigureManager_set_icon,
          METH_STATIC | METH_VARARGS,
-         PyDoc_STR("Set application icon")},
+         "Set application icon"},
         {"set_window_title",
          (PyCFunction)FigureManager_set_window_title,
          METH_VARARGS},
@@ -960,14 +799,13 @@ static PyTypeObject FigureManagerType = {
     },
 };
 
-@implementation MatplotlibAppDelegate
-- (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)app {
-    return YES;
-}
-@end
-
 @interface NavigationToolbar2Handler : NSObject
-- (void)installCallbacks:(SEL[7])actions forButtons:(__strong NSButton*[7])buttons;
+{   PyObject* toolbar;
+    NSButton* panbutton;
+    NSButton* zoombutton;
+}
+- (NavigationToolbar2Handler*)initWithToolbar:(PyObject*)toolbar;
+- (void)installCallbacks:(SEL[7])actions forButtons:(NSButton*__strong [7])buttons;
 - (void)home:(id)sender;
 - (void)back:(id)sender;
 - (void)forward:(id)sender;
@@ -975,67 +813,74 @@ static PyTypeObject FigureManagerType = {
 - (void)zoom:(id)sender;
 - (void)configure_subplots:(id)sender;
 - (void)save_figure:(id)sender;
-@property (nonatomic, assign) PyObject *toolbar;
-@property (nonatomic, readonly) NSButton *panButton;
-@property (nonatomic, readonly) NSButton *zoomButton;
 @end
 
 typedef struct {
     PyObject_HEAD
-    __strong NSTextView* messagebox;
-    __strong NavigationToolbar2Handler* handler;
+    NSPopUpButton* menu;
+    NSTextView* messagebox;
+    NavigationToolbar2Handler* handler;
     int height;
 } NavigationToolbar2;
 
 @implementation NavigationToolbar2Handler
-
-- (void)installCallbacks:(SEL[7])actions forButtons:(__strong NSButton*[7])buttons
+- (NavigationToolbar2Handler*)initWithToolbar:(PyObject*)theToolbar
 {
-    for (int i = 0; i < 7; i++) {
+    self = [self init];
+    toolbar = theToolbar;
+    return self;
+}
+
+- (void)installCallbacks:(SEL[7])actions forButtons:(NSButton*__strong [7])buttons
+{
+    int i;
+    for (i = 0; i < 7; i++) {
         SEL action = actions[i];
         NSButton* button = buttons[i];
         [button setTarget: self];
         [button setAction: action];
-        if (action == @selector(pan:)) { _panButton = button; }
-        if (action == @selector(zoom:)) { _zoomButton = button; }
+        if (action == @selector(pan:)) { panbutton = button; }
+        if (action == @selector(zoom:)) { zoombutton = button; }
     }
 }
 
--(void)home:(id)sender { gil_call_method(_toolbar, "home"); }
--(void)back:(id)sender { gil_call_method(_toolbar, "back"); }
--(void)forward:(id)sender { gil_call_method(_toolbar, "forward"); }
+-(void)home:(id)sender { gil_call_method(toolbar, "home"); }
+-(void)back:(id)sender { gil_call_method(toolbar, "back"); }
+-(void)forward:(id)sender { gil_call_method(toolbar, "forward"); }
 
 -(void)pan:(id)sender
 {
-    if ([sender state]) { [_zoomButton setState:NO]; }
-    gil_call_method(_toolbar, "pan");
+    if ([sender state]) { [zoombutton setState:NO]; }
+    gil_call_method(toolbar, "pan");
 }
 
 -(void)zoom:(id)sender
 {
-    if ([sender state]) { [_panButton setState:NO]; }
-    gil_call_method(_toolbar, "zoom");
+    if ([sender state]) { [panbutton setState:NO]; }
+    gil_call_method(toolbar, "zoom");
 }
 
--(void)configure_subplots:(id)sender { gil_call_method(_toolbar, "configure_subplots"); }
--(void)save_figure:(id)sender { gil_call_method(_toolbar, "save_figure"); }
+-(void)configure_subplots:(id)sender { gil_call_method(toolbar, "configure_subplots"); }
+-(void)save_figure:(id)sender { gil_call_method(toolbar, "save_figure"); }
 @end
 
 static PyObject*
 NavigationToolbar2_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    BEGIN_OBJC_ENTRY
     lazy_init();
+    NavigationToolbar2Handler* handler = [NavigationToolbar2Handler alloc];
+    if (!handler) { return NULL; }
     NavigationToolbar2 *self = (NavigationToolbar2*)type->tp_alloc(type, 0);
+    if (!self) {
+        return NULL;
+    }
+    self->handler = handler;
     return (PyObject*)self;
-    END_OBJC_ENTRY
-    return NULL;
 }
 
 static int
 NavigationToolbar2_init(NavigationToolbar2 *self, PyObject *args, PyObject *kwds)
 {
-    BEGIN_OBJC_ENTRY
     FigureCanvas* canvas;
     const char* images[7];
     const char* tooltips[7];
@@ -1101,10 +946,10 @@ NavigationToolbar2_init(NavigationToolbar2 *self, PyObject *args, PyObject *kwds
     rect.origin.y = 0.5*(height - rect.size.height);
 
     for (int i = 0; i < 7; i++) {
-        // PyArg_ParseTuple "s" guarantees valid UTF-8; stringWithUTF8String: will not return nil.
-        NSString* filename = [NSString stringWithUTF8String: images[i]];
-        NSString* tooltip = [NSString stringWithUTF8String: tooltips[i]];
-        // NOLINTNEXTLINE(clang-analyzer-nullability.NullablePassedToNonnull)
+        NSString* filename = [NSString stringWithCString: images[i]
+                                                encoding: NSUTF8StringEncoding];
+        NSString* tooltip = [NSString stringWithCString: tooltips[i]
+                                               encoding: NSUTF8StringEncoding];
         NSImage* image = [[NSImage alloc] initWithContentsOfFile: filename];
         buttons[i] = [[NSButton alloc] initWithFrame: rect];
         [image setSize: size];
@@ -1121,10 +966,8 @@ NavigationToolbar2_init(NavigationToolbar2 *self, PyObject *args, PyObject *kwds
         rect.origin.x += rect.size.width + gap;
     }
 
-    NavigationToolbar2Handler *handler;
-    handler = [[NavigationToolbar2Handler alloc] init];
-    [handler setToolbar:(PyObject*)self];
-    [handler installCallbacks: actions forButtons: buttons];
+    self->handler = [self->handler initWithToolbar: (PyObject*)self];
+    [self->handler installCallbacks: actions forButtons: buttons];
 
     NSFont* font = [NSFont systemFontOfSize: 0.0];
     // rect.origin.x is now at the far right edge of the buttons
@@ -1144,20 +987,13 @@ NavigationToolbar2_init(NavigationToolbar2 *self, PyObject *args, PyObject *kwds
     [[window contentView] addSubview: messagebox];
     [[window contentView] display];
 
-    self->handler = handler;
     self->messagebox = messagebox;
-    END_OBJC_ENTRY
     return 0;
 }
 
 static void
 NavigationToolbar2_dealloc(NavigationToolbar2 *self)
 {
-    BEGIN_OBJC_ENTRY
-    [self->handler setToolbar:NULL];
-    self->handler = nil;
-    self->messagebox = nil;
-    END_OBJC_ENTRY
     Py_TYPE(self)->tp_free((PyObject*)self);
 }
 
@@ -1170,7 +1006,6 @@ NavigationToolbar2_repr(NavigationToolbar2* self)
 static PyObject*
 NavigationToolbar2_set_message(NavigationToolbar2 *self, PyObject* args)
 {
-    BEGIN_OBJC_ENTRY
     const char* message;
 
     if (!PyArg_ParseTuple(args, "s", &message)) { return NULL; }
@@ -1178,9 +1013,7 @@ NavigationToolbar2_set_message(NavigationToolbar2 *self, PyObject* args)
     NSTextView* messagebox = self->messagebox;
 
     if (messagebox) {
-        // PyArg_ParseTuple "s" guarantees valid UTF-8; stringWithUTF8String: will not return nil.
         NSString* text = [NSString stringWithUTF8String: message];
-        // NOLINTNEXTLINE(clang-analyzer-nullability.NullablePassedToNonnull)
         [messagebox setString: text];
 
         // Adjust width and height with the window size and content
@@ -1202,22 +1035,19 @@ NavigationToolbar2_set_message(NavigationToolbar2 *self, PyObject* args)
         [[messagebox.superview window] disableCursorRects];
     }
 
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    Py_RETURN_NONE;
 }
 
 static PyTypeObject NavigationToolbar2Type = {
     PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "matplotlib.backends._macosx.NavigationToolbar2",
-    .tp_doc = PyDoc_STR("NavigationToolbar2"),
+    .tp_name = "_macosx.NavigationToolbar2",
     .tp_basicsize = sizeof(NavigationToolbar2),
-    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-
-    .tp_new = (newfunc)NavigationToolbar2_new,
-    .tp_init = (initproc)NavigationToolbar2_init,
     .tp_dealloc = (destructor)NavigationToolbar2_dealloc,
     .tp_repr = (reprfunc)NavigationToolbar2_repr,
-
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_init = (initproc)NavigationToolbar2_init,
+    .tp_new = (newfunc)NavigationToolbar2_new,
+    .tp_doc = "NavigationToolbar2",
     .tp_methods = (PyMethodDef[]){  // All docstrings are inherited.
         {"set_message",
          (PyCFunction)NavigationToolbar2_set_message,
@@ -1229,8 +1059,6 @@ static PyTypeObject NavigationToolbar2Type = {
 static PyObject*
 choose_save_file(PyObject* unused, PyObject* args)
 {
-    BEGIN_OBJC_ENTRY
-
     int result;
     const char* title;
     const char* directory;
@@ -1240,8 +1068,6 @@ choose_save_file(PyObject* unused, PyObject* args)
     }
     NSSavePanel* panel = [NSSavePanel savePanel];
     [panel setTitle: [NSString stringWithUTF8String: title]];
-    // PyArg_ParseTuple "s" guarantees valid UTF-8; stringWithUTF8String: will not return nil.
-    // NOLINTNEXTLINE(clang-analyzer-nullability.NullablePassedToNonnull)
     [panel setDirectoryURL: [NSURL fileURLWithPath: [NSString stringWithUTF8String: directory]
                                        isDirectory: YES]];
     [panel setNameFieldStringValue: [NSString stringWithUTF8String: default_filename]];
@@ -1254,12 +1080,60 @@ choose_save_file(PyObject* unused, PyObject* args)
         }
         return PyUnicode_FromString([filename UTF8String]);
     }
-
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    Py_RETURN_NONE;
 }
 
+@implementation WindowServerConnectionManager
+static WindowServerConnectionManager *sharedWindowServerConnectionManager = nil;
+
++ (WindowServerConnectionManager *)sharedManager
+{
+    if (sharedWindowServerConnectionManager == nil) {
+        sharedWindowServerConnectionManager = [[super allocWithZone:NULL] init];
+    }
+    return sharedWindowServerConnectionManager;
+}
+
+- (void)launch:(NSNotification*)notification
+{
+    CFRunLoopRef runloop;
+    CFMachPortRef port;
+    CFRunLoopSourceRef source;
+    NSDictionary* dictionary = [notification userInfo];
+    if (![[dictionary valueForKey:@"NSApplicationName"]
+            localizedCaseInsensitiveContainsString:@"python"])
+        return;
+    NSNumber* psnLow = [dictionary valueForKey: @"NSApplicationProcessSerialNumberLow"];
+    NSNumber* psnHigh = [dictionary valueForKey: @"NSApplicationProcessSerialNumberHigh"];
+    ProcessSerialNumber psn;
+    psn.highLongOfPSN = [psnHigh intValue];
+    psn.lowLongOfPSN = [psnLow intValue];
+    runloop = CFRunLoopGetCurrent();
+    port = CGEventTapCreateForPSN(&psn,
+                                  kCGHeadInsertEventTap,
+                                  kCGEventTapOptionListenOnly,
+                                  kCGEventMaskForAllEvents,
+                                  &_eventtap_callback,
+                                  runloop);
+    source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault,
+                                           port,
+                                           0);
+    CFRunLoopAddSource(runloop, source, kCFRunLoopDefaultMode);
+    CFRelease(port);
+}
+@end
+
 @implementation Window
+- (Window*)initWithContentRect:(NSRect)rect styleMask:(unsigned int)mask backing:(NSBackingStoreType)bufferingType defer:(BOOL)deferCreation withManager: (PyObject*)theManager
+{
+    self = [super initWithContentRect: rect
+                            styleMask: mask
+                              backing: bufferingType
+                                defer: deferCreation];
+    manager = theManager;
+    Py_INCREF(manager);
+    return self;
+}
 
 - (NSRect)constrainFrameRect:(NSRect)rect toScreen:(NSScreen*)screen
 {
@@ -1271,23 +1145,63 @@ choose_save_file(PyObject* unused, PyObject* args)
     return suggested;
 }
 
+- (BOOL)closeButtonPressed
+{
+    gil_call_method(manager, "_close_button_pressed");
+    return YES;
+}
+
+- (void)close
+{
+    [super close];
+    --FigureWindowCount;
+    if (!FigureWindowCount) [NSApp stop: self];
+    /* This is needed for show(), which should exit from [NSApp run]
+     * after all windows are closed.
+     */
+}
+
+- (void)dealloc
+{
+    PyGILState_STATE gstate;
+    gstate = PyGILState_Ensure();
+    Py_DECREF(manager);
+    PyGILState_Release(gstate);
+    /* The reference count of the view that was added as a subview to the
+     * content view of this window was increased during the call to addSubview,
+     * and is decreased during the call to [super dealloc].
+     */
+}
 @end
 
 @implementation View
-- (instancetype)initWithFrame:(NSRect)rect
+- (BOOL)isFlipped
 {
-    if (self = [super initWithFrame: rect]) {
-        rubberband = NSZeroRect;
-        device_scale = 1;
-    }
+    return NO;
+}
+
+- (View*)initWithFrame:(NSRect)rect
+{
+    self = [super initWithFrame: rect];
+    rubberband = NSZeroRect;
+    device_scale = 1;
     return self;
 }
 
+- (void)dealloc
+{
+    FigureCanvas* fc = (FigureCanvas*)canvas;
+    if (fc) { fc->view = NULL; }
+}
+
+- (void)setCanvas: (PyObject*)newCanvas
+{
+    canvas = newCanvas;
+}
+
 static void _buffer_release(void* info, const void* data, size_t size) {
-    PyGILState_STATE gstate = PyGILState_Ensure();
     PyBuffer_Release((Py_buffer *)info);
     free(info);
-    PyGILState_Release(gstate);
 }
 
 static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
@@ -1365,8 +1279,8 @@ static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
 
     CGContextRef cr = [[NSGraphicsContext currentContext] CGContext];
 
-    if (!(renderer = PyObject_CallMethod(_canvas, "get_renderer", ""))
-        || !(renderer_buffer = PyObject_CallMethod(renderer, "buffer_rgba", ""))) {
+    if (!(renderer = PyObject_CallMethod(canvas, "get_renderer", ""))
+        || !(renderer_buffer = PyObject_GetAttrString(renderer, "_renderer"))) {
         PyErr_Print();
         goto exit;
     }
@@ -1375,18 +1289,7 @@ static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
         goto exit;
     }
     if (!NSIsEmptyRect(rubberband)) {
-        // We use bezier paths so we can stroke the outside with a dash
-        // pattern alternating white/black with two separate paths offset
-        // in phase.
-        NSBezierPath *white_path = [NSBezierPath bezierPathWithRect: rubberband];
-        NSBezierPath *black_path = [NSBezierPath bezierPathWithRect: rubberband];
-        CGFloat dash_pattern[2] = {3, 3};
-        [white_path setLineDash: dash_pattern count: 2 phase: 0];
-        [black_path setLineDash: dash_pattern count: 2 phase: 3];
-        [[NSColor whiteColor] setStroke];
-        [white_path stroke];
-        [[NSColor blackColor] setStroke];
-        [black_path stroke];
+        NSFrameRect(rubberband);
     }
 
   exit:
@@ -1402,16 +1305,13 @@ static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
     PyGILState_STATE gstate = PyGILState_Ensure();
 
     device_scale = scale;
-    if (!(change = PyObject_CallMethod(_canvas, "_set_device_pixel_ratio", "d", device_scale))) {
+    if (!(change = PyObject_CallMethod(canvas, "_set_device_pixel_ratio", "d", device_scale))) {
         PyErr_Print();
         goto exit;
     }
     if (PyObject_IsTrue(change)) {
         // Notify that there was a resize_event that took place
-        process_event(
-            "ResizeEvent", "{s:s, s:O}",
-            "name", "resize_event", "canvas", _canvas);
-        gil_call_method(_canvas, "draw_idle");
+        gil_call_method(canvas, "resize_event");
         [self setNeedsDisplay: YES];
     }
 
@@ -1441,7 +1341,7 @@ static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
 
     PyGILState_STATE gstate = PyGILState_Ensure();
     PyObject* result = PyObject_CallMethod(
-            _canvas, "resize", "ii", width, height);
+            canvas, "resize", "ii", width, height);
     if (result)
         Py_DECREF(result);
     else
@@ -1452,21 +1352,26 @@ static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
 
 - (void)windowWillClose:(NSNotification*)notification
 {
-    // A view should not be the delegate of a window, this check
-    // will go away with next refactor
-    Window *window = (Window *)[self window];
-    if ([window isKindOfClass:[Window class]]) {
-        gil_call_method([window manager], "_handle_window_will_close");
-    }
+    PROCESS_EVENT("CloseEvent", "sO", "close_event", canvas);
 }
 
 - (BOOL)windowShouldClose:(NSNotification*)notification
 {
-    // A view should not be the delegate of a window, this check
-    // will go away with next refactor
-    Window *window = (Window *)[self window];
-    if ([window isKindOfClass:[Window class]]) {
-        gil_call_method([window manager], "_handle_window_should_close");
+    NSWindow* window = [self window];
+    NSEvent* event = [NSEvent otherEventWithType: NSEventTypeApplicationDefined
+                                        location: NSZeroPoint
+                                   modifierFlags: 0
+                                       timestamp: 0.0
+                                    windowNumber: 0
+                                         context: nil
+                                         subtype: WINDOW_CLOSING
+                                           data1: 0
+                                           data2: 0];
+    [NSApp postEvent: event atStart: true];
+    if ([window respondsToSelector: @selector(closeButtonPressed)]) {
+        BOOL closed = [((Window*) window) closeButtonPressed];
+        /* If closed, the window has already been closed via the manager. */
+        if (closed) { return NO; }
     }
     return YES;
 }
@@ -1478,10 +1383,7 @@ static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
     location = [self convertPoint: location fromView: nil];
     x = location.x * device_scale;
     y = location.y * device_scale;
-    process_event(
-        "LocationEvent", "{s:s, s:O, s:i, s:i, s:N}",
-        "name", "figure_enter_event", "canvas", _canvas, "x", x, "y", y,
-        "modifiers", mpl_modifiers(event));
+    PROCESS_EVENT("LocationEvent", "sOii", "figure_enter_event", canvas, x, y);
 }
 
 - (void)mouseExited:(NSEvent *)event
@@ -1491,16 +1393,13 @@ static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
     location = [self convertPoint: location fromView: nil];
     x = location.x * device_scale;
     y = location.y * device_scale;
-    process_event(
-        "LocationEvent", "{s:s, s:O, s:i, s:i, s:N}",
-        "name", "figure_leave_event", "canvas", _canvas, "x", x, "y", y,
-        "modifiers", mpl_modifiers(event));
+    PROCESS_EVENT("LocationEvent", "sOii", "figure_leave_event", canvas, x, y);
 }
 
 - (void)mouseDown:(NSEvent *)event
 {
     int x, y;
-    int button;
+    int num;
     int dblclick = 0;
     NSPoint location = [event locationInWindow];
     location = [self convertPoint: location fromView: nil];
@@ -1511,36 +1410,32 @@ static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
          {   unsigned int modifier = [event modifierFlags];
              if (modifier & NSEventModifierFlagControl)
                  /* emulate a right-button click */
-                 button = 3;
+                 num = 3;
              else if (modifier & NSEventModifierFlagOption)
                  /* emulate a middle-button click */
-                 button = 2;
+                 num = 2;
              else
              {
-                 button = 1;
-                 if ([NSCursor currentCursor]==[NSCursor openHandCursor]) {
-                     leftMouseGrabbing = true;
+                 num = 1;
+                 if ([NSCursor currentCursor]==[NSCursor openHandCursor])
                      [[NSCursor closedHandCursor] set];
-                 }
              }
              break;
          }
-         case NSEventTypeOtherMouseDown: button = 2; break;
-         case NSEventTypeRightMouseDown: button = 3; break;
+         case NSEventTypeOtherMouseDown: num = 2; break;
+         case NSEventTypeRightMouseDown: num = 3; break;
          default: return; /* Unknown mouse event */
     }
     if ([event clickCount] == 2) {
       dblclick = 1;
     }
-    process_event(
-        "MouseEvent", "{s:s, s:O, s:i, s:i, s:i, s:i, s:N}",
-        "name", "button_press_event", "canvas", _canvas, "x", x, "y", y,
-        "button", button, "dblclick", dblclick, "modifiers", mpl_modifiers(event));
+    PROCESS_EVENT("MouseEvent", "sOiiiOii", "button_press_event", canvas,
+                  x, y, num, Py_None /* key */, 0 /* step */, dblclick);
 }
 
 - (void)mouseUp:(NSEvent *)event
 {
-    int button;
+    int num;
     int x, y;
     NSPoint location = [event locationInWindow];
     location = [self convertPoint: location fromView: nil];
@@ -1548,19 +1443,16 @@ static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
     y = location.y * device_scale;
     switch ([event type])
     {    case NSEventTypeLeftMouseUp:
-             leftMouseGrabbing = false;
-             button = 1;
+             num = 1;
              if ([NSCursor currentCursor]==[NSCursor closedHandCursor])
                  [[NSCursor openHandCursor] set];
              break;
-         case NSEventTypeOtherMouseUp: button = 2; break;
-         case NSEventTypeRightMouseUp: button = 3; break;
+         case NSEventTypeOtherMouseUp: num = 2; break;
+         case NSEventTypeRightMouseUp: num = 3; break;
          default: return; /* Unknown mouse event */
     }
-    process_event(
-        "MouseEvent", "{s:s, s:O, s:i, s:i, s:i, s:N}",
-        "name", "button_release_event", "canvas", _canvas, "x", x, "y", y,
-        "button", button, "modifiers", mpl_modifiers(event));
+    PROCESS_EVENT("MouseEvent", "sOiii", "button_release_event", canvas,
+                  x, y, num);
 }
 
 - (void)mouseMoved:(NSEvent *)event
@@ -1570,10 +1462,7 @@ static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
     location = [self convertPoint: location fromView: nil];
     x = location.x * device_scale;
     y = location.y * device_scale;
-    process_event(
-        "MouseEvent", "{s:s, s:O, s:i, s:i, s:N, s:N}",
-        "name", "motion_notify_event", "canvas", _canvas, "x", x, "y", y,
-        "buttons", mpl_buttons(), "modifiers", mpl_modifiers(event));
+    PROCESS_EVENT("MouseEvent", "sOii", "motion_notify_event", canvas, x, y);
 }
 
 - (void)mouseDragged:(NSEvent *)event
@@ -1583,10 +1472,7 @@ static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
     location = [self convertPoint: location fromView: nil];
     x = location.x * device_scale;
     y = location.y * device_scale;
-    process_event(
-        "MouseEvent", "{s:s, s:O, s:i, s:i, s:N, s:N}",
-        "name", "motion_notify_event", "canvas", _canvas, "x", x, "y", y,
-        "buttons", mpl_buttons(), "modifiers", mpl_modifiers(event));
+    PROCESS_EVENT("MouseEvent", "sOii", "motion_notify_event", canvas, x, y);
 }
 
 - (void)rightMouseDown:(NSEvent *)event { [self mouseDown: event]; }
@@ -1598,11 +1484,9 @@ static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
 
 - (void)setRubberband:(NSRect)rect
 {
-    // The space we want to redraw is a union of the previous rubberband
-    // with the new rubberband and then expanded (negative inset) by one
-    // in each direction to account for the stroke linewidth.
-    [self setNeedsDisplayInRect: NSInsetRect(NSUnionRect(rect, rubberband), -1, -1)];
+    if (!NSIsEmptyRect(rubberband)) { [self setNeedsDisplayInRect: rubberband]; }
     rubberband = rect;
+    [self setNeedsDisplayInRect: rubberband];
 }
 
 - (void)removeRubberband
@@ -1612,7 +1496,7 @@ static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
     rubberband = NSZeroRect;
 }
 
-- (NSString*)convertKeyEvent:(NSEvent*)event
+- (const char*)convertKeyEvent:(NSEvent*)event
 {
     NSMutableString* returnkey = [NSMutableString string];
     if (keyChangeControl) {
@@ -1683,12 +1567,7 @@ static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
             }
             [returnkey appendString:specialchar];
         } else {
-            // charactersIgnoringModifiers is nullable; guard defensively in case
-            // an unexpected event type reaches this path.
-            NSString* chars = [event charactersIgnoringModifiers];
-            if (chars) {
-                [returnkey appendString:chars];
-            }
+            [returnkey appendString:[event charactersIgnoringModifiers]];
         }
     } else {
         if (([event modifierFlags] & NSEventModifierFlagShift) || keyChangeShift) {
@@ -1699,42 +1578,34 @@ static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
         [returnkey setString: [returnkey substringToIndex:[returnkey length] - 1]];
     }
 
-    return returnkey;
+    return [returnkey UTF8String];
 }
 
 - (void)keyDown:(NSEvent*)event
 {
-    const char* s = [[self convertKeyEvent: event] UTF8String];
+    const char* s = [self convertKeyEvent: event];
     NSPoint location = [[self window] mouseLocationOutsideOfEventStream];
     location = [self convertPoint: location fromView: nil];
     int x = location.x * device_scale,
         y = location.y * device_scale;
     if (s) {
-        process_event(
-            "KeyEvent", "{s:s, s:O, s:s, s:i, s:i}",
-            "name", "key_press_event", "canvas", _canvas, "key", s, "x", x, "y", y);
+        PROCESS_EVENT("KeyEvent", "sOsii", "key_press_event", canvas, s, x, y);
     } else {
-        process_event(
-            "KeyEvent", "{s:s, s:O, s:O, s:i, s:i}",
-            "name", "key_press_event", "canvas", _canvas, "key", Py_None, "x", x, "y", y);
+        PROCESS_EVENT("KeyEvent", "sOOii", "key_press_event", canvas, Py_None, x, y);
     }
 }
 
 - (void)keyUp:(NSEvent*)event
 {
-    const char* s = [[self convertKeyEvent: event] UTF8String];
+    const char* s = [self convertKeyEvent: event];
     NSPoint location = [[self window] mouseLocationOutsideOfEventStream];
     location = [self convertPoint: location fromView: nil];
     int x = location.x * device_scale,
         y = location.y * device_scale;
     if (s) {
-        process_event(
-            "KeyEvent", "{s:s, s:O, s:s, s:i, s:i}",
-            "name", "key_release_event", "canvas", _canvas, "key", s, "x", x, "y", y);
+        PROCESS_EVENT("KeyEvent", "sOsii", "key_release_event", canvas, s, x, y);
     } else {
-        process_event(
-            "KeyEvent", "{s:s, s:O, s:O, s:i, s:i}",
-            "name", "key_release_event", "canvas", _canvas, "key", Py_None, "x", x, "y", y);
+        PROCESS_EVENT("KeyEvent", "sOOii", "key_release_event", canvas, Py_None, x, y);
     }
 }
 
@@ -1749,10 +1620,8 @@ static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
     NSPoint point = [self convertPoint: location fromView: nil];
     int x = (int)round(point.x * device_scale);
     int y = (int)round(point.y * device_scale - 1);
-    process_event(
-        "MouseEvent", "{s:s, s:O, s:i, s:i, s:i, s:N}",
-        "name", "scroll_event", "canvas", _canvas,
-        "x", x, "y", y, "step", step, "modifiers", mpl_modifiers(event));
+    PROCESS_EVENT("MouseEvent", "sOiiOOi", "scroll_event", canvas,
+                  x, y, Py_None /* button */, Py_None /* key */, step);
 }
 
 - (BOOL)acceptsFirstResponder
@@ -1819,70 +1688,66 @@ static int _copy_agg_buffer(CGContextRef cr, PyObject *renderer)
 static PyObject*
 show(PyObject* self)
 {
-    BEGIN_OBJC_ENTRY
-
-    // Iterating over FigureWindowHashTable will add the windows to the topmost
-    // autorelease pool, wrap in @autoreleasepool as -[NSApp run] is long-running.
-    @autoreleasepool {
-        [NSApp activateIgnoringOtherApps: YES];
-
-        for (NSWindow *window in [FigureWindowHashTable allObjects]) {
-            [window orderFront:nil];
-        }
+    [NSApp activateIgnoringOtherApps: YES];
+    NSArray *windowsArray = [NSApp windows];
+    NSEnumerator *enumerator = [windowsArray objectEnumerator];
+    NSWindow *window;
+    while ((window = [enumerator nextObject])) {
+        [window orderFront:nil];
     }
-
     Py_BEGIN_ALLOW_THREADS
-    IsRunningFromShow = YES;
     [NSApp run];
-    IsRunningFromShow = NO;
     Py_END_ALLOW_THREADS
-
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    Py_RETURN_NONE;
 }
 
 typedef struct {
     PyObject_HEAD
-    __strong NSTimer* timer;
-    BOOL shouldInvalidate;
+    CFRunLoopTimerRef timer;
 } Timer;
 
 static PyObject*
 Timer_new(PyTypeObject* type, PyObject *args, PyObject *kwds)
 {
-    BEGIN_OBJC_ENTRY
     lazy_init();
     Timer* self = (Timer*)type->tp_alloc(type, 0);
+    if (!self) { return NULL; }
+    self->timer = NULL;
     return (PyObject*) self;
-    END_OBJC_ENTRY
-    return NULL;
 }
 
 static PyObject*
 Timer_repr(Timer* self)
 {
-    return PyUnicode_FromFormat("Timer object %p wrapping NSTimer %p",
-                               (void*) self, (__bridge void*)(self->timer));
+    return PyUnicode_FromFormat("Timer object %p wrapping CFRunLoopTimerRef %p",
+                               (void*) self, (void*)(self->timer));
 }
 
-static void
-Timer__timer_stop_impl(Timer* self)
+static void timer_callback(CFRunLoopTimerRef timer, void* info)
 {
-    if (self->shouldInvalidate) {
-        [self->timer invalidate];
-        self->shouldInvalidate = NO;
-    }
-    self->timer = nil;
+    gil_call_method(info, "_on_timer");
+}
+
+static void context_cleanup(const void* info)
+{
+    Py_DECREF((PyObject*)info);
 }
 
 static PyObject*
 Timer__timer_start(Timer* self, PyObject* args)
 {
-    BEGIN_OBJC_ENTRY
-    NSTimer *timer;
-    NSTimeInterval interval;
+    CFRunLoopRef runloop;
+    CFRunLoopTimerRef timer;
+    CFRunLoopTimerContext context;
+    CFAbsoluteTime firstFire;
+    CFTimeInterval interval;
     PyObject* py_interval = NULL, * py_single = NULL, * py_on_timer = NULL;
     int single;
+    runloop = CFRunLoopGetCurrent();
+    if (!runloop) {
+        PyErr_SetString(PyExc_RuntimeError, "Failed to obtain run loop");
+        return NULL;
+    }
     if (!(py_interval = PyObject_GetAttrString((PyObject*)self, "_interval"))
         || ((interval = PyFloat_AsDouble(py_interval) / 1000.), PyErr_Occurred())
         || !(py_single = PyObject_GetAttrString((PyObject*)self, "_single"))
@@ -1890,71 +1755,79 @@ Timer__timer_start(Timer* self, PyObject* args)
         || !(py_on_timer = PyObject_GetAttrString((PyObject*)self, "_on_timer"))) {
         goto exit;
     }
+    // (current time + interval) is time of first fire.
+    firstFire = CFAbsoluteTimeGetCurrent() + interval;
+    if (single) {
+        interval = 0;
+    }
     if (!PyMethod_Check(py_on_timer)) {
         PyErr_SetString(PyExc_RuntimeError, "_on_timer should be a Python method");
         goto exit;
     }
-
-    // Stop any previous timers if start() was called multiple times
-    Timer__timer_stop_impl(self);
-
-    // hold a reference to the timer so we can invalidate/stop it later
-    timer = [NSTimer timerWithTimeInterval: interval
-                                   repeats: !single
-                                     block: ^(NSTimer *timer) {
-        gil_call_method((PyObject*)self, "_on_timer");
-        if (single) {
-            // A single-shot timer will be automatically invalidated when it fires, so
-            // we shouldn't do it ourselves when the object is deleted.
-            self->shouldInvalidate = NO;
-        }
-    }];
-
-    // Schedule the timer on the main run loop which is needed
-    // when updating the UI from a background thread
-    [[NSRunLoop mainRunLoop] addTimer: timer forMode: NSRunLoopCommonModes];
-
+    Py_INCREF(self);
+    context.version = 0;
+    context.retain = NULL;
+    context.release = context_cleanup;
+    context.copyDescription = NULL;
+    context.info = self;
+    timer = CFRunLoopTimerCreate(kCFAllocatorDefault,
+                                 firstFire,
+                                 interval,
+                                 0,
+                                 0,
+                                 timer_callback,
+                                 &context);
+    if (!timer) {
+        PyErr_SetString(PyExc_RuntimeError, "Failed to create timer");
+        goto exit;
+    }
+    if (self->timer) {
+        CFRunLoopTimerInvalidate(self->timer);
+        CFRelease(self->timer);
+    }
+    CFRunLoopAddTimer(runloop, timer, kCFRunLoopCommonModes);
+    /* Don't release the timer here, since the run loop may be destroyed and
+     * the timer lost before we have a chance to decrease the reference count
+     * of the attribute */
     self->timer = timer;
-    self->shouldInvalidate = YES;
-
 exit:
     Py_XDECREF(py_interval);
     Py_XDECREF(py_single);
     Py_XDECREF(py_on_timer);
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    if (PyErr_Occurred()) {
+        return NULL;
+    } else {
+        Py_RETURN_NONE;
+    }
 }
 
 static PyObject*
 Timer__timer_stop(Timer* self)
 {
-    BEGIN_OBJC_ENTRY
-    Timer__timer_stop_impl(self);
-    END_OBJC_ENTRY
-    RETURN_NULL_OR_NONE
+    if (self->timer) {
+        CFRunLoopTimerInvalidate(self->timer);
+        CFRelease(self->timer);
+        self->timer = NULL;
+    }
+    Py_RETURN_NONE;
 }
 
 static void
 Timer_dealloc(Timer* self)
 {
-    BEGIN_OBJC_ENTRY
-    Timer__timer_stop_impl(self);
-    END_OBJC_ENTRY
+    Timer__timer_stop(self);
     Py_TYPE(self)->tp_free((PyObject*)self);
 }
 
 static PyTypeObject TimerType = {
     PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "matplotlib.backends._macosx.Timer",
-    .tp_doc = PyDoc_STR("A Timer object that contains an NSTimer that gets added to "
-                        "the event loop when started."),
+    .tp_name = "_macosx.Timer",
     .tp_basicsize = sizeof(Timer),
-    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-
-    .tp_new = (newfunc)Timer_new,
     .tp_dealloc = (destructor)Timer_dealloc,
     .tp_repr = (reprfunc)Timer_repr,
-
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_new = (newfunc)Timer_new,
+    .tp_doc = "A Timer object wraps a CFRunLoopTimerRef and can add it to the event loop.",
     .tp_methods = (PyMethodDef[]){  // All docstrings are inherited.
         {"_timer_start",
          (PyCFunction)Timer__timer_start,
@@ -1967,59 +1840,40 @@ static PyTypeObject TimerType = {
 };
 
 static struct PyModuleDef moduledef = {
-    .m_base = PyModuleDef_HEAD_INIT,
-    .m_name = "_macosx",
-    .m_doc = PyDoc_STR("Mac OS X native backend"),
-    .m_size = -1,
-    .m_methods = (PyMethodDef[]){
+    PyModuleDef_HEAD_INIT, "_macosx", "Mac OS X native backend", -1,
+    (PyMethodDef[]){
         {"event_loop_is_running",
          (PyCFunction)event_loop_is_running,
          METH_NOARGS,
-         PyDoc_STR(
-            "Return whether the macosx backend has set up the NSApp main event loop.")},
-        {"wake_on_fd_write",
-         (PyCFunction)wake_on_fd_write,
-         METH_VARARGS,
-         PyDoc_STR(
-            "Arrange for Python to invoke its signal handlers when (any) data is\n"
-            "written on the file descriptor given as argument.")},
-        {"stop",
-         (PyCFunction)stop,
-         METH_VARARGS,
-         PyDoc_STR("Stop the NSApp.")},
+         "Return whether the OSX backend has set up the NSApp main event loop."},
         {"show",
          (PyCFunction)show,
          METH_NOARGS,
-         PyDoc_STR(
-            "Show all the figures and enter the main loop.\n"
-            "\n"
-            "This function does not return until all Matplotlib windows are closed,\n"
-            "and is normally not needed in interactive sessions.")},
+         "Show all the figures and enter the main loop.\n"
+         "\n"
+         "This function does not return until all Matplotlib windows are closed,\n"
+         "and is normally not needed in interactive sessions."},
         {"choose_save_file",
          (PyCFunction)choose_save_file,
          METH_VARARGS,
-         PyDoc_STR("Query the user for a location where to save a file.")},
+         "Query the user for a location where to save a file."},
         {}  /* Sentinel */
     },
 };
 
 #pragma GCC visibility push(default)
 
-PyMODINIT_FUNC
-PyInit__macosx(void)
+PyObject* PyInit__macosx(void)
 {
     PyObject *m;
     if (!(m = PyModule_Create(&moduledef))
-        || PyModule_AddType(m, &FigureCanvasType)
-        || PyModule_AddType(m, &FigureManagerType)
-        || PyModule_AddType(m, &NavigationToolbar2Type)
-        || PyModule_AddType(m, &TimerType)) {
+        || prepare_and_add_type(&FigureCanvasType, m)
+        || prepare_and_add_type(&FigureManagerType, m)
+        || prepare_and_add_type(&NavigationToolbar2Type, m)
+        || prepare_and_add_type(&TimerType, m)) {
         Py_XDECREF(m);
         return NULL;
     }
-#ifdef Py_GIL_DISABLED
-    PyUnstable_Module_SetGIL(m, Py_MOD_GIL_NOT_USED);
-#endif
     return m;
 }
 

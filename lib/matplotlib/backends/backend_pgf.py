@@ -1,3 +1,4 @@
+import atexit
 import codecs
 import datetime
 import functools
@@ -6,6 +7,7 @@ import logging
 import math
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -15,7 +17,6 @@ from PIL import Image
 
 import matplotlib as mpl
 from matplotlib import _api, cbook, font_manager as fm
-from matplotlib.artist import _BlendModePDFSpec, BlendMode
 from matplotlib.backend_bases import (
     _Backend, FigureCanvasBase, FigureManagerBase, RendererBase
 )
@@ -24,59 +25,54 @@ from matplotlib.backends.backend_pdf import (
     _create_pdf_info_dict, _datetime_to_pdf)
 from matplotlib.path import Path
 from matplotlib.figure import Figure
-from matplotlib.font_manager import FontProperties
 from matplotlib._pylab_helpers import Gcf
 
 _log = logging.getLogger(__name__)
-
-
-_DOCUMENTCLASS = r"\documentclass{article}"
 
 
 # Note: When formatting floating point values, it is important to use the
 # %f/{:f} format rather than %s/{} to avoid triggering scientific notation,
 # which is not recognized by TeX.
 
+
+@_api.caching_module_getattr
+class __getattr__:
+    NO_ESCAPE = _api.deprecated("3.6", obj_type="")(
+        property(lambda self: _NO_ESCAPE))
+    re_mathsep = _api.deprecated("3.6", obj_type="")(
+        property(lambda self: _split_math.__self__))
+
+
+@_api.deprecated("3.6")
+def get_fontspec():
+    """Build fontspec preamble from rc."""
+    with mpl.rc_context({"pgf.preamble": ""}):
+        return _get_preamble()
+
+
+@_api.deprecated("3.6")
+def get_preamble():
+    """Get LaTeX preamble from rc."""
+    return mpl.rcParams["pgf.preamble"]
+
+
 def _get_preamble():
     """Prepare a LaTeX preamble based on the rcParams configuration."""
-    def _to_fontspec():
-        for command, family in [("setmainfont", "serif"),
-                                ("setsansfont", "sans\\-serif"),
-                                ("setmonofont", "monospace")]:
-            font_path = fm.findfont(family)
-            path = pathlib.Path(font_path)
-            yield r"  \%s{%s}[Path=\detokenize{%s/}%s]" % (
-                command, path.name, path.parent.as_posix(),
-                f',FontIndex={font_path.face_index:d}' if path.suffix == '.ttc' else '')
-
-    font_size_pt = FontProperties(size=mpl.rcParams["font.size"]).get_size_in_points()
-    return "\n".join([
-        # Remove Matplotlib's custom command \mathdefault.  (Not using
-        # \mathnormal instead since this looks odd with Computer Modern.)
-        r"\def\mathdefault#1{#1}",
-        # Use displaystyle for all math.
-        r"\everymath=\expandafter{\the\everymath\displaystyle}",
-        # Set up font sizes to match font.size setting.
-        # If present, use the KOMA package scrextend to adjust the standard
-        # LaTeX font commands (\tiny, ..., \normalsize, ..., \Huge) accordingly.
-        # Otherwise, only set \normalsize, manually.
-        r"\IfFileExists{scrextend.sty}{",
-        r"  \usepackage[fontsize=%fpt]{scrextend}" % font_size_pt,
-        r"}{",
-        r"  \renewcommand{\normalsize}{\fontsize{%f}{%f}\selectfont}"
-        % (font_size_pt, 1.2 * font_size_pt),
-        r"  \normalsize",
-        r"}",
-        # Allow pgf.preamble to override the above definitions.
-        mpl.rcParams["pgf.preamble"],
-        *([
-            r"\ifdefined\pdftexversion\else  % non-pdftex case.",
-            r"  \usepackage{fontspec}",
-            *_to_fontspec(),
-            r"\fi"] if mpl.rcParams["pgf.rcfonts"] else []),
-        # Documented as "must come last".
-        mpl.texmanager._usepackage_if_not_loaded("underscore", option="strings"),
-    ])
+    preamble = [mpl.rcParams["pgf.preamble"]]
+    if mpl.rcParams["pgf.texsystem"] != "pdflatex":
+        preamble.append("\\usepackage{fontspec}")
+        if mpl.rcParams["pgf.rcfonts"]:
+            families = ["serif", "sans\\-serif", "monospace"]
+            commands = ["setmainfont", "setsansfont", "setmonofont"]
+            for family, command in zip(families, commands):
+                # 1) Forward slashes also work on Windows, so don't mess with
+                # backslashes.  2) The dirname needs to include a separator.
+                path = pathlib.Path(fm.findfont(family))
+                preamble.append(r"\%s{%s}[Path=\detokenize{%s/}]" % (
+                    command, path.name, path.parent.as_posix()))
+    preamble.append(mpl.texmanager._usepackage_if_not_loaded(
+        "underscore", option="strings"))  # Documented as "must come last".
+    return "\n".join(preamble)
 
 
 # It's better to use only one unit for all coordinates, since the
@@ -87,12 +83,52 @@ mpl_pt_to_in = 1. / 72.
 mpl_in_to_pt = 1. / mpl_pt_to_in
 
 
+_NO_ESCAPE = r"(?<!\\)(?:\\\\)*"
+_split_math = re.compile(_NO_ESCAPE + r"\$").split
+_replace_escapetext = functools.partial(
+    # When the next character is an unescaped % or ^, insert a backslash.
+    re.compile(_NO_ESCAPE + "(?=[%^])").sub, "\\\\")
+_replace_mathdefault = functools.partial(
+    # Replace \mathdefault (when not preceded by an escape) by empty string.
+    re.compile(_NO_ESCAPE + r"(\\mathdefault)").sub, "")
+
+
+@_api.deprecated("3.6")
+def common_texification(text):
+    return _tex_escape(text)
+
+
 def _tex_escape(text):
     r"""
     Do some necessary and/or useful substitutions for texts to be included in
     LaTeX documents.
+
+    This distinguishes text-mode and math-mode by replacing the math separator
+    ``$`` with ``\(\displaystyle %s\)``. Escaped math separators (``\$``)
+    are ignored.
+
+    The following characters are escaped in text segments: ``^%``
     """
-    return text.replace("\N{MINUS SIGN}", r"\ensuremath{-}")
+    # Sometimes, matplotlib adds the unknown command \mathdefault.
+    # Not using \mathnormal instead since this looks odd for the latex cm font.
+    text = _replace_mathdefault(text)
+    text = text.replace("\N{MINUS SIGN}", r"\ensuremath{-}")
+    # split text into normaltext and inline math parts
+    parts = _split_math(text)
+    for i, s in enumerate(parts):
+        if not i % 2:
+            # textmode replacements
+            s = _replace_escapetext(s)
+        else:
+            # mathmode replacements
+            s = r"\(\displaystyle %s\)" % s
+        parts[i] = s
+    return "".join(parts)
+
+
+@_api.deprecated("3.6")
+def writeln(fh, line):
+    return _writeln(fh, line)
 
 
 def _writeln(fh, line):
@@ -114,11 +150,9 @@ def _escape_and_apply_props(s, prop):
     family = prop.get_family()[0]
     if family in families:
         commands.append(families[family])
-    elif not mpl.rcParams["pgf.rcfonts"]:
-        commands.append(r"\fontfamily{\familydefault}")
-    elif any(font.name == family for font in fm.fontManager.ttflist):
-        commands.append(
-            r"\ifdefined\pdftexversion\else\setmainfont{%s}\rmfamily\fi" % family)
+    elif (any(font.name == family for font in fm.fontManager.ttflist)
+          and mpl.rcParams["pgf.texsystem"] != "pdflatex"):
+        commands.append(r"\setmainfont{%s}\rmfamily" % family)
     else:
         _log.warning("Ignoring unknown font: %s", family)
 
@@ -134,17 +168,7 @@ def _escape_and_apply_props(s, prop):
         commands.append(r"\bfseries")
 
     commands.append(r"\selectfont")
-    return (
-        "{"
-        + "".join(commands)
-        + r"\catcode`\^=\active\def^{\ifmmode\sp\else\^{}\fi}"
-        # It should normally be enough to set the catcode of % to 12 ("normal
-        # character"); this works on TeXLive 2021 but not on 2018, so we just
-        # make it active too.
-        + r"\catcode`\%=\active\def%{\%}"
-        + _tex_escape(s)
-        + "}"
-    )
+    return "".join(commands) + " " + _tex_escape(s)
 
 
 def _metadata_to_str(key, value):
@@ -155,15 +179,6 @@ def _metadata_to_str(key, value):
         value = value.name.decode('ascii')
     else:
         value = str(value)
-
-    # ensure that metadata does not contain special TeX chars because we
-    # insert the metadata as raw text into the TeX source
-    invalid_chars = r"\{}[]()"
-    if any(c in value + key for c in invalid_chars):
-        raise ValueError(
-            f"Invalid metadata value for {key!r}: {value!r}. "
-            f"The value must not contain the chars {invalid_chars}.")
-
     return f'{key}={{{value}}}'
 
 
@@ -216,7 +231,7 @@ class LatexManager:
     @staticmethod
     def _build_latex_header():
         latex_header = [
-            _DOCUMENTCLASS,
+            r"\documentclass{article}",
             # Include TeX program name as a comment for cache invalidation.
             # TeX does not allow this to be the first line.
             rf"% !TeX program = {mpl.rcParams['pgf.texsystem']}",
@@ -272,52 +287,57 @@ class LatexManager:
         self._finalize_tmpdir = weakref.finalize(self, self._tmpdir.cleanup)
 
         # test the LaTeX setup to ensure a clean startup of the subprocess
-        self._setup_latex_process(expect_reply=False)
-        stdout, stderr = self.latex.communicate("\n\\makeatletter\\@@end\n")
-        if self.latex.returncode != 0:
-            raise LatexError(
-                f"LaTeX errored (probably missing font or error in preamble) "
-                f"while processing the following input:\n"
-                f"{self._build_latex_header()}",
-                stdout)
-        self.latex = None  # Will be set up on first use.
-        # Per-instance cache.
-        self._get_box_metrics = functools.lru_cache(self._get_box_metrics)
-
-    def _setup_latex_process(self, *, expect_reply=True):
-        # Open LaTeX process for real work; register it for deletion.  On
-        # Windows, we must ensure that the subprocess has quit before being
-        # able to delete the tmpdir in which it runs; in order to do so, we
-        # must first `kill()` it, and then `communicate()` with or `wait()` on
-        # it.
+        self.texcommand = mpl.rcParams["pgf.texsystem"]
+        self.latex_header = LatexManager._build_latex_header()
+        latex_end = "\n\\makeatletter\n\\@@end\n"
         try:
-            self.latex = subprocess.Popen(
-                [mpl.rcParams["pgf.texsystem"], "-halt-on-error", "-no-shell-escape"],
+            latex = subprocess.Popen(
+                [self.texcommand, "-halt-on-error"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 encoding="utf-8", cwd=self.tmpdir)
         except FileNotFoundError as err:
             raise RuntimeError(
-                f"{mpl.rcParams['pgf.texsystem']!r} not found; install it or change "
-                f"rcParams['pgf.texsystem'] to an available TeX implementation"
-            ) from err
+                f"{self.texcommand} not found.  Install it or change "
+                f"rcParams['pgf.texsystem'] to an available TeX "
+                f"implementation.") from err
         except OSError as err:
-            raise RuntimeError(
-                f"Error starting {mpl.rcParams['pgf.texsystem']!r}") from err
+            raise RuntimeError("Error starting process %r" %
+                               self.texcommand) from err
+        test_input = self.latex_header + latex_end
+        stdout, stderr = latex.communicate(test_input)
+        if latex.returncode != 0:
+            raise LatexError(
+                f"LaTeX errored (probably missing font or error in preamble) "
+                f"while processing the following input:\n{test_input}",
+                stdout)
+
+        self.latex = None  # Will be set up on first use.
+        # Per-instance cache.
+        self._get_box_metrics = functools.lru_cache()(self._get_box_metrics)
+
+    str_cache = _api.deprecated("3.5")(property(lambda self: {}))
+
+    def _setup_latex_process(self):
+        # Open LaTeX process for real work; register it for deletion.  On
+        # Windows, we must ensure that the subprocess has quit before being
+        # able to delete the tmpdir in which it runs; in order to do so, we
+        # must first `kill()` it, and then `communicate()` with it.
+        self.latex = subprocess.Popen(
+            [self.texcommand, "-halt-on-error"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            encoding="utf-8", cwd=self.tmpdir)
 
         def finalize_latex(latex):
             latex.kill()
-            try:
-                latex.communicate()
-            except RuntimeError:
-                latex.wait()
+            latex.communicate()
 
         self._finalize_latex = weakref.finalize(
             self, finalize_latex, self.latex)
         # write header with 'pgf_backend_query_start' token
         self._stdin_writeln(self._build_latex_header())
-        if expect_reply:  # read until 'pgf_backend_query_start' token appears
-            self._expect("*pgf_backend_query_start")
-            self._expect_prompt()
+        # read all lines until our 'pgf_backend_query_start' token appears
+        self._expect("*pgf_backend_query_start")
+        self._expect_prompt()
 
     def get_width_height_descent(self, text, prop):
         """
@@ -333,11 +353,7 @@ class LatexManager:
         """
         # This method gets wrapped in __init__ for per-instance caching.
         self._stdin_writeln(  # Send textbox to TeX & request metrics typeout.
-            # \sbox doesn't handle catcode assignments inside its argument,
-            # so repeat the assignment of the catcode of "^" and "%" outside.
-            r"{\catcode`\^=\active\catcode`\%%=\active\sbox0{%s}"
-            r"\typeout{\the\wd0,\the\ht0,\the\dp0}}"
-            % tex)
+            r"\sbox0{%s}\typeout{\the\wd0,\the\ht0,\the\dp0}" % tex)
         try:
             answer = self._expect_prompt()
         except LatexError as err:
@@ -383,7 +399,7 @@ class RendererPgf(RendererBase):
 
         Attributes
         ----------
-        figure : `~matplotlib.figure.Figure`
+        figure : `matplotlib.figure.Figure`
             Matplotlib figure to initialize height, width and dpi from.
         fh : file-like
             File handle for the output of the drawing commands.
@@ -394,7 +410,6 @@ class RendererPgf(RendererBase):
         self.fh = fh
         self.figure = figure
         self.image_counter = 0
-        self._group_blend_modes = []
 
     def draw_markers(self, gc, marker_path, marker_trans, path, trans,
                      rgbFace=None):
@@ -406,7 +421,6 @@ class RendererPgf(RendererBase):
         f = 1. / self.dpi
 
         # set style and clip
-        self._print_pgf_blend(gc)
         self._print_pgf_clip(gc)
         self._print_pgf_path_styles(gc, rgbFace)
 
@@ -437,27 +451,14 @@ class RendererPgf(RendererBase):
 
     def draw_path(self, gc, path, transform, rgbFace=None):
         # docstring inherited
-
-        # Use an isolated blend group if the path blend mode is other than "normal" and
-        # if more than one of fill/hatch/stroke is active to avoid internal blending
-        isolate = ((blend_mode := gc.get_blend_mode()) != "normal" and
-                   sum([rgbFace is not None,
-                        gc.get_hatch() is not None,
-                        gc.get_linewidth() > 0]) > 1)
-        if isolate:
-            self.open_blend_group(blend_mode)
-            gc.set_blend_mode("normal")
-
-        # draw any fill, and/or draw any stroke if no hatches
-        if rgbFace is not None or (gc.get_linewidth() != 0.0 and not gc.get_hatch()):
-            _writeln(self.fh, r"\begin{pgfscope}")
-            self._print_pgf_blend(gc)
-            self._print_pgf_clip(gc)
-            self._print_pgf_path_styles(gc, rgbFace)
-            self._print_pgf_path(gc, path, transform, rgbFace)
-            self._pgf_path_draw(stroke=gc.get_linewidth() != 0.0 and not gc.get_hatch(),
-                                fill=rgbFace is not None)
-            _writeln(self.fh, r"\end{pgfscope}")
+        _writeln(self.fh, r"\begin{pgfscope}")
+        # draw the path
+        self._print_pgf_clip(gc)
+        self._print_pgf_path_styles(gc, rgbFace)
+        self._print_pgf_path(gc, path, transform, rgbFace)
+        self._pgf_path_draw(stroke=gc.get_linewidth() != 0.0,
+                            fill=rgbFace is not None)
+        _writeln(self.fh, r"\end{pgfscope}")
 
         # if present, draw pattern on top
         if gc.get_hatch():
@@ -465,7 +466,6 @@ class RendererPgf(RendererBase):
             self._print_pgf_path_styles(gc, rgbFace)
 
             # combine clip and path for clipping
-            self._print_pgf_blend(gc)
             self._print_pgf_clip(gc)
             self._print_pgf_path(gc, path, transform, rgbFace)
             _writeln(self.fh, r"\pgfusepath{clip}")
@@ -475,27 +475,13 @@ class RendererPgf(RendererBase):
                      r"\pgfsys@defobject{currentpattern}"
                      r"{\pgfqpoint{0in}{0in}}{\pgfqpoint{1in}{1in}}{")
             _writeln(self.fh, r"\begin{pgfscope}")
-
-            # hatch linewidth and color
-            lw = gc.get_hatch_linewidth() * mpl_pt_to_in * latex_in_to_pt
-            hatch_rgba = gc.get_hatch_color()
-            _writeln(self.fh, r"\pgfsetlinewidth{%fpt}" % lw)
-            _writeln(self.fh,
-                     r"\definecolor{currenthatch}{rgb}{%f,%f,%f}"
-                     % hatch_rgba[:3])
-            _writeln(self.fh, r"\pgfsetstrokecolor{currenthatch}")
-            _writeln(self.fh, r"\pgfsetstrokeopacity{%f}" % hatch_rgba[3])
-            _writeln(self.fh, r"\pgfsetdash{}{0pt}")
-            _writeln(self.fh, r"\pgfsetfillcolor{currenthatch}")
-            _writeln(self.fh, r"\pgfsetfillopacity{%f}" % hatch_rgba[3])
-
             _writeln(self.fh,
                      r"\pgfpathrectangle"
                      r"{\pgfqpoint{0in}{0in}}{\pgfqpoint{1in}{1in}}")
             _writeln(self.fh, r"\pgfusepath{clip}")
             scale = mpl.transforms.Affine2D().scale(self.dpi)
             self._print_pgf_path(None, gc.get_hatch_path(), scale)
-            self._pgf_path_draw(stroke=True, fill=True)
+            self._pgf_path_draw(stroke=True)
             _writeln(self.fh, r"\end{pgfscope}")
             _writeln(self.fh, r"}")
             # repeat pattern, filling the bounding rect of the path
@@ -515,27 +501,6 @@ class RendererPgf(RendererBase):
                 _writeln(self.fh, r"\pgfsys@transformshift{0in}{1in}")
 
             _writeln(self.fh, r"\end{pgfscope}")
-
-            # draw any stroke on top of hatches
-            if (gc.get_linewidth() != 0.0):
-                _writeln(self.fh, r"\begin{pgfscope}")
-                self._print_pgf_blend(gc)
-                self._print_pgf_clip(gc)
-                self._print_pgf_path_styles(gc, rgbFace)
-                self._print_pgf_path(gc, path, transform, rgbFace)
-                self._pgf_path_draw(stroke=True, fill=False)
-                _writeln(self.fh, r"\end{pgfscope}")
-
-        if isolate:
-            self.close_blend_group()
-
-    def _print_pgf_blend(self, gc):
-        if (blend_mode := gc.get_blend_mode()) not in _BlendModePDFSpec:
-            _log.warning(f"The '{blend_mode}' blend mode is not supported by the "
-                         f"PGF backend. Falling back to the 'normal' blend mode.")
-            blend_mode = "normal"
-        if blend_mode != "normal":
-            _writeln(self.fh, r"\pgfsetblendmode{%s}" % blend_mode)
 
     def _print_pgf_clip(self, gc):
         f = 1. / self.dpi
@@ -584,10 +549,8 @@ class RendererPgf(RendererBase):
                      r"\definecolor{currentfill}{rgb}{%f,%f,%f}"
                      % tuple(rgbFace[:3]))
             _writeln(self.fh, r"\pgfsetfillcolor{currentfill}")
-            if fillopacity != 1.0:
-                _writeln(self.fh, r"\pgfsetfillopacity{%f}" % fillopacity)
-            if gc.get_fill_rule() == "evenodd":
-                _writeln(self.fh, r"\pgfseteorule")
+        if has_fill and fillopacity != 1.0:
+            _writeln(self.fh, r"\pgfsetfillopacity{%f}" % fillopacity)
 
         # linewidth and color
         lw = gc.get_linewidth() * mpl_pt_to_in * latex_in_to_pt
@@ -676,7 +639,7 @@ class RendererPgf(RendererBase):
                 _writeln(self.fh, f"\\pgfmathsetseed{{{int(randomness)}}}")
                 _writeln(self.fh, r"\pgfdecoratecurrentpath{random steps}")
 
-    def _pgf_path_draw(self, *, stroke, fill):
+    def _pgf_path_draw(self, stroke=True, fill=False):
         actions = []
         if stroke:
             actions.append("stroke")
@@ -712,7 +675,6 @@ class RendererPgf(RendererBase):
 
         # reference the image in the pgf picture
         _writeln(self.fh, r"\begin{pgfscope}")
-        self._print_pgf_blend(gc)
         self._print_pgf_clip(gc)
         f = 1. / self.dpi  # from display coords to inch
         if transform is None:
@@ -734,9 +696,9 @@ class RendererPgf(RendererBase):
                   interp, w, h, fname_img))
         _writeln(self.fh, r"\end{pgfscope}")
 
-    def draw_tex(self, gc, x, y, s, prop, angle, *, mtext=None):
+    def draw_tex(self, gc, x, y, s, prop, angle, ismath="TeX", mtext=None):
         # docstring inherited
-        self.draw_text(gc, x, y, s, prop, angle, ismath="TeX", mtext=mtext)
+        self.draw_text(gc, x, y, s, prop, angle, ismath, mtext)
 
     def draw_text(self, gc, x, y, s, prop, angle, ismath=False, mtext=None):
         # docstring inherited
@@ -745,8 +707,6 @@ class RendererPgf(RendererBase):
         s = _escape_and_apply_props(s, prop)
 
         _writeln(self.fh, r"\begin{pgfscope}")
-        self._print_pgf_blend(gc)
-        self._print_pgf_clip(gc)
 
         alpha = gc.get_alpha()
         if alpha != 1.0:
@@ -811,43 +771,13 @@ class RendererPgf(RendererBase):
         # docstring inherited
         return points * mpl_pt_to_in * self.dpi
 
-    def open_blend_group(self, blend_mode, *, alpha=1, knockout=False):
-        # The file handle is not valid during layout computation
-        if self.fh.closed:
-            return  # we can simply return because blending is irrelevant to layout
-
-        if blend_mode is not None:
-            _api.check_in_list(BlendMode, blend_mode=blend_mode)
-            if blend_mode not in _BlendModePDFSpec:
-                _log.warning(f"The '{blend_mode}' blend mode is not supported by the "
-                             f"PGF backend. Falling back to the 'normal' blend mode.")
-                blend_mode = "normal"
-        self._group_blend_modes.append(blend_mode)
-        if blend_mode is not None:
-            _writeln(self.fh, r"\pgfsetblendmode{%s}" % blend_mode)
-            _writeln(self.fh, r"\pgfsetfillopacity{%s}" % alpha)
-        options = ["isolated"] if blend_mode is not None else []
-        options += ["knockout"] if knockout else []
-        _writeln(self.fh, r"\pgftransparencygroup[%s]" % (",".join(options)))
-
-    def close_blend_group(self):
-        # The file handle is not valid during layout computation
-        if self.fh.closed:
-            return  # we can simply return because blending is irrelevant to layout
-
-        blend_mode = self._group_blend_modes.pop()
-        _writeln(self.fh, r"\endpgftransparencygroup")
-        if blend_mode is not None:
-            _writeln(self.fh, r"\pgfsetfillopacity{1}")
-
 
 class FigureCanvasPgf(FigureCanvasBase):
     filetypes = {"pgf": "LaTeX PGF picture",
                  "pdf": "LaTeX compiled PGF picture",
                  "png": "Portable Network Graphics", }
 
-    @classmethod
-    def get_default_filetype(cls):
+    def get_default_filetype(self):
         return 'pdf'
 
     def _print_pgf_to_fh(self, fh, *, bbox_inches_restore=None):
@@ -930,7 +860,7 @@ class FigureCanvasPgf(FigureCanvasBase):
             self.print_pgf(tmppath / "figure.pgf", **kwargs)
             (tmppath / "figure.tex").write_text(
                 "\n".join([
-                    _DOCUMENTCLASS,
+                    r"\documentclass[12pt]{article}",
                     r"\usepackage[pdfinfo={%s}]{hyperref}" % pdfinfo,
                     r"\usepackage[papersize={%fin,%fin}, margin=0in]{geometry}"
                     % (w, h),
@@ -944,9 +874,9 @@ class FigureCanvasPgf(FigureCanvasBase):
             texcommand = mpl.rcParams["pgf.texsystem"]
             cbook._check_and_log_subprocess(
                 [texcommand, "-interaction=nonstopmode", "-halt-on-error",
-                 "-no-shell-escape", "figure.tex"], _log, cwd=tmpdir)
-            with ((tmppath / "figure.pdf").open("rb") as orig,
-                  cbook.open_file_cm(fname_or_fh, "wb") as dest):
+                 "figure.tex"], _log, cwd=tmpdir)
+            with (tmppath / "figure.pdf").open("rb") as orig, \
+                 cbook.open_file_cm(fname_or_fh, "wb") as dest:
                 shutil.copyfileobj(orig, dest)  # copy file contents to target
 
     def print_png(self, fname_or_fh, **kwargs):
@@ -958,8 +888,8 @@ class FigureCanvasPgf(FigureCanvasBase):
             png_path = tmppath / "figure.png"
             self.print_pdf(pdf_path, **kwargs)
             converter(pdf_path, png_path, dpi=self.figure.dpi)
-            with (png_path.open("rb") as orig,
-                  cbook.open_file_cm(fname_or_fh, "wb") as dest):
+            with png_path.open("rb") as orig, \
+                 cbook.open_file_cm(fname_or_fh, "wb") as dest:
                 shutil.copyfileobj(orig, dest)  # copy file contents to target
 
     def get_renderer(self):
@@ -993,8 +923,16 @@ class PdfPages:
     ...     # When no figure is specified the current figure is saved
     ...     pdf.savefig()
     """
+    __slots__ = (
+        '_output_name',
+        'keep_empty',
+        '_n_figures',
+        '_file',
+        '_info_dict',
+        '_metadata',
+    )
 
-    def __init__(self, filename, *, metadata=None):
+    def __init__(self, filename, *, keep_empty=True, metadata=None):
         """
         Create a new PdfPages object.
 
@@ -1003,6 +941,10 @@ class PdfPages:
         filename : str or path-like
             Plots using `PdfPages.savefig` will be written to a file at this
             location. Any older file with the same name is overwritten.
+
+        keep_empty : bool, default: True
+            If set to False, then empty pdf files will be deleted automatically
+            when closed.
 
         metadata : dict, optional
             Information dictionary object (see PDF reference section 10.2.1
@@ -1019,6 +961,7 @@ class PdfPages:
         """
         self._output_name = filename
         self._n_figures = 0
+        self.keep_empty = keep_empty
         self._metadata = (metadata or {}).copy()
         self._info_dict = _create_pdf_info_dict('pgf', self._metadata)
         self._file = BytesIO()
@@ -1027,7 +970,7 @@ class PdfPages:
         pdfinfo = ','.join(
             _metadata_to_str(k, v) for k, v in self._info_dict.items())
         latex_header = "\n".join([
-            _DOCUMENTCLASS,
+            r"\documentclass[12pt]{article}",
             r"\usepackage[pdfinfo={%s}]{hyperref}" % pdfinfo,
             r"\usepackage[papersize={%fin,%fin}, margin=0in]{geometry}"
             % (width_inches, height_inches),
@@ -1052,6 +995,8 @@ class PdfPages:
         self._file.write(rb'\end{document}\n')
         if self._n_figures > 0:
             self._run_latex()
+        elif self.keep_empty:
+            open(self._output_name, 'wb').close()
         self._file.close()
 
     def _run_latex(self):
@@ -1061,7 +1006,7 @@ class PdfPages:
             tex_source.write_bytes(self._file.getvalue())
             cbook._check_and_log_subprocess(
                 [texcommand, "-interaction=nonstopmode", "-halt-on-error",
-                 "-no-shell-escape", tex_source],
+                 tex_source],
                 _log, cwd=tmpdir)
             shutil.move(tex_source.with_suffix(".pdf"), self._output_name)
 
@@ -1082,24 +1027,33 @@ class PdfPages:
             else:
                 manager = Gcf.get_fig_manager(figure)
             if manager is None:
-                raise ValueError(f"No figure {figure}")
+                raise ValueError("No figure {}".format(figure))
             figure = manager.canvas.figure
 
-        width, height = figure.get_size_inches()
-        if self._n_figures == 0:
-            self._write_header(width, height)
-        else:
-            # \pdfpagewidth and \pdfpageheight exist on pdftex, xetex, and
-            # luatex<0.85; they were renamed to \pagewidth and \pageheight
-            # on luatex>=0.85.
-            self._file.write(
-                rb'\newpage'
-                rb'\ifdefined\pdfpagewidth\pdfpagewidth\else\pagewidth\fi=%fin'
-                rb'\ifdefined\pdfpageheight\pdfpageheight\else\pageheight\fi=%fin'
-                b'%%\n' % (width, height)
-            )
-        figure.savefig(self._file, format="pgf", backend="pgf", **kwargs)
-        self._n_figures += 1
+        try:
+            orig_canvas = figure.canvas
+            figure.canvas = FigureCanvasPgf(figure)
+
+            width, height = figure.get_size_inches()
+            if self._n_figures == 0:
+                self._write_header(width, height)
+            else:
+                # \pdfpagewidth and \pdfpageheight exist on pdftex, xetex, and
+                # luatex<0.85; they were renamed to \pagewidth and \pageheight
+                # on luatex>=0.85.
+                self._file.write(
+                    br'\newpage'
+                    br'\ifdefined\pdfpagewidth\pdfpagewidth'
+                    br'\else\pagewidth\fi=%ain'
+                    br'\ifdefined\pdfpageheight\pdfpageheight'
+                    br'\else\pageheight\fi=%ain'
+                    b'%%\n' % (width, height)
+                )
+
+            figure.savefig(self._file, format="pgf", **kwargs)
+            self._n_figures += 1
+        finally:
+            figure.canvas = orig_canvas
 
     def get_pagecount(self):
         """Return the current number of pages in the multipage pdf file."""

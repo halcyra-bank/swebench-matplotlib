@@ -4,13 +4,11 @@ import os
 import platform
 import subprocess
 import sys
-from unittest.mock import patch
 
 import pytest
 
-from matplotlib import _c_internal_utils
 from matplotlib.testing import subprocess_run_helper
-
+from matplotlib import _c_internal_utils
 
 _test_timeout = 60  # A reasonably safe value for slower architectures.
 
@@ -36,8 +34,12 @@ def _isolated_tk_test(success_count, func=None):
         reason="missing tkinter"
     )
     @pytest.mark.skipif(
-        not _c_internal_utils.display_is_valid(),
-        reason="Display is unavailable"
+        sys.platform == "linux" and not _c_internal_utils.display_is_valid(),
+        reason="$DISPLAY and $WAYLAND_DISPLAY are unset"
+    )
+    @pytest.mark.xfail(  # GitHub issue #23094
+        sys.platform == 'darwin',
+        reason="Tk version mismatch on OSX CI"
     )
     @functools.wraps(func)
     def test_func():
@@ -55,14 +57,11 @@ def _isolated_tk_test(success_count, func=None):
                         + str(e.stderr))
         else:
             # macOS may actually emit irrelevant errors about Accelerated
-            # OpenGL vs. software OpenGL, or some permission error on CI, so
-            # suppress them.
+            # OpenGL vs. software OpenGL, so suppress them.
             # Asserting stderr first (and printing it on failure) should be
             # more helpful for debugging that printing a failed success count.
-            ignored_lines = ["OpenGL", "CFMessagePort: bootstrap_register",
-                             "/usr/include/servers/bootstrap_defs.h"]
             assert not [line for line in proc.stderr.splitlines()
-                        if all(msg not in line for msg in ignored_lines)]
+                        if "OpenGL" not in line]
             assert proc.stdout.count("success") == success_count
 
     return test_func
@@ -73,11 +72,13 @@ def test_blit():
     import matplotlib.pyplot as plt
     import numpy as np
     import matplotlib.backends.backend_tkagg  # noqa
-    from matplotlib.backends import _backend_tk, _tkagg
+    from matplotlib.backends import _tkagg
 
     fig, ax = plt.subplots()
     photoimage = fig.canvas._tkphoto
-    data = np.ones((4, 4, 4), dtype=np.uint8)
+    data = np.ones((4, 4, 4))
+    height, width = data.shape[:2]
+    dataptr = (height, width, data.ctypes.data)
     # Test out of bounds blitting.
     bad_boxes = ((-1, 2, 0, 2),
                  (2, 0, 0, 2),
@@ -88,14 +89,10 @@ def test_blit():
     for bad_box in bad_boxes:
         try:
             _tkagg.blit(
-                photoimage.tk.interpaddr(), str(photoimage), data,
-                _tkagg.TK_PHOTO_COMPOSITE_OVERLAY, (0, 1, 2, 3), bad_box)
+                photoimage.tk.interpaddr(), str(photoimage), dataptr, 0,
+                (0, 1, 2, 3), bad_box)
         except ValueError:
             print("success")
-
-    # Test blitting to a destroyed canvas.
-    plt.close(fig)
-    _backend_tk.blit(photoimage, data, (0, 1, 2, 3))
 
 
 @_isolated_tk_test(success_count=1)
@@ -152,6 +149,7 @@ def test_figuremanager_cleans_own_mainloop():
     thread.join()
 
 
+@pytest.mark.backend('TkAgg', skip_on_importerror=True)
 @pytest.mark.flaky(reruns=3)
 @_isolated_tk_test(success_count=0)
 def test_never_update():
@@ -164,9 +162,7 @@ def test_never_update():
     plt.show(block=False)
 
     plt.draw()  # Test FigureCanvasTkAgg.
-    tool = fig.canvas.toolbar.configure_subplots()  # Test NavigationToolbar2Tk.
-    assert tool is not None
-    assert tool == fig.canvas.toolbar.configure_subplots()  # Tool is reused internally.
+    fig.canvas.toolbar.configure_subplots()  # Test NavigationToolbar2Tk.
     # Test FigureCanvasTk filter_destroy callback
     fig.canvas.get_tk_widget().after(100, plt.close, fig)
 
@@ -194,23 +190,7 @@ def test_missing_back_button():
     print("success")
 
 
-@_isolated_tk_test(success_count=2)
-def test_save_figure_return():
-    import matplotlib.pyplot as plt
-    from unittest import mock
-    fig = plt.figure()
-    prop = "tkinter.filedialog.asksaveasfilename"
-    with mock.patch(prop, return_value="foobar.png"):
-        fname = fig.canvas.manager.toolbar.save_figure()
-        os.remove("foobar.png")
-        assert fname == "foobar.png"
-        print("success")
-    with mock.patch(prop, return_value=""):
-        fname = fig.canvas.manager.toolbar.save_figure()
-        assert fname is None
-        print("success")
-
-
+@pytest.mark.backend('TkAgg', skip_on_importerror=True)
 @_isolated_tk_test(success_count=1)
 def test_canvas_focus():
     import tkinter as tk
@@ -276,52 +256,3 @@ def test_embedding():
                        foreground="white")
     test_figure(root)
     print("success")
-
-
-@_isolated_tk_test(success_count=1)
-def test_dpi_change_triggers_resize():
-    """
-    Test that _update_device_pixel_ratio recalculates figure.size_inches
-    using the actual widget dimensions, so the render size matches the
-    visible canvas area even when constrained by a layout manager.
-    See issue #31126.
-    """
-    import tkinter as tk
-    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-    from matplotlib.figure import Figure
-
-    root = tk.Tk()
-    root.geometry("400x300")
-    root.update_idletasks()
-
-    fig = Figure(dpi=100)
-    fig.add_subplot(111)
-
-    canvas = FigureCanvasTkAgg(fig, master=root)
-    canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
-    canvas.draw()
-    root.update_idletasks()
-
-    actual_w = canvas.get_tk_widget().winfo_width()
-    actual_h = canvas.get_tk_widget().winfo_height()
-    assert actual_w > 0 and actual_h > 0
-
-    # Simulate a 2x DPI change through _update_device_pixel_ratio.
-    # Mock the platform-specific DPI query to return ratio=2.0.
-    with patch.object(sys, 'platform', 'linux'), \
-         patch.object(canvas._tkcanvas, 'winfo_fpixels',
-                      return_value=192.0):
-        canvas._update_device_pixel_ratio()
-
-    # Verify the render size matches the actual widget size, NOT the
-    # inflated physical size from get_width_height(physical=True).
-    size = fig.get_size_inches()
-    render_w = round(size[0] * fig.dpi)
-    render_h = round(size[1] * fig.dpi)
-    assert abs(render_w - actual_w) <= 2, \
-        f"render width {render_w} != actual width {actual_w}"
-    assert abs(render_h - actual_h) <= 2, \
-        f"render height {render_h} != actual height {actual_h}"
-
-    print("success")
-    root.destroy()

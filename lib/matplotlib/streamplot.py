@@ -5,8 +5,8 @@ Streamline plotting for 2D vector fields.
 
 import numpy as np
 
-import matplotlib as mpl
-from matplotlib import _api, colorizer, patches
+import matplotlib
+from matplotlib import _api, cm, patches
 import matplotlib.colors as mcolors
 import matplotlib.collections as mcollections
 import matplotlib.lines as mlines
@@ -19,8 +19,7 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
                cmap=None, norm=None, arrowsize=1, arrowstyle='-|>',
                minlength=0.1, transform=None, zorder=None, start_points=None,
                maxlength=4.0, integration_direction='both',
-               broken_streamlines=True, *, integration_max_step_scale=1.0,
-               integration_max_error_scale=1.0, num_arrows=1):
+               broken_streamlines=True):
     """
     Draw streamlines of a vector flow.
 
@@ -40,10 +39,10 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
         For different densities in each direction, use a tuple
         (density_x, density_y).
     linewidth : float or 2D array
-        The width of the streamlines. With a 2D array the line width can be
+        The width of the stream lines. With a 2D array the line width can be
         varied across the grid. The array must have the same shape as *u*
         and *v*.
-    color : :mpltype:`color` or 2D array
+    color : color or 2D array
         The streamline color. If given an array, its values are converted to
         colors using *cmap* and *norm*.  The array must have the same shape
         as *u* and *v*.
@@ -58,11 +57,11 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
         See `~matplotlib.patches.FancyArrowPatch`.
     minlength : float
         Minimum length of streamline in axes coordinates.
-    start_points : (N, 2) array
+    start_points : Nx2 array
         Coordinates of starting points for the streamlines in data coordinates
         (the same coordinates as the *x* and *y* arrays).
-    zorder : float
-        The zorder of the streamlines and arrows.
+    zorder : int
+        The zorder of the stream lines and arrows.
         Artists with lower zorder values are drawn first.
     maxlength : float
         Maximum length of streamline in axes coordinates.
@@ -74,29 +73,6 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
         If False, forces streamlines to continue until they
         leave the plot domain.  If True, they may be terminated if they
         come too close to another streamline.
-    integration_max_step_scale : float, default: 1.0
-        Multiplier on the maximum allowable step in the streamline integration routine.
-        A value between zero and one results in a max integration step smaller than
-        the default max step, resulting in more accurate streamlines at the cost
-        of greater computation time; a value greater than one does the converse. Must be
-        greater than zero.
-
-        .. versionadded:: 3.11
-
-    integration_max_error_scale : float, default: 1.0
-        Multiplier on the maximum allowable error in the streamline integration routine.
-        A value between zero and one results in a tighter max integration error than
-        the default max error, resulting in more accurate streamlines at the cost
-        of greater computation time; a value greater than one does the converse. Must be
-        greater than zero.
-
-        .. versionadded:: 3.11
-
-    num_arrows : int
-        Number of arrows per streamline. The arrows are spaced equally along the steps
-        each streamline takes. Note that this can be different to being spaced equally
-        along the distance of the streamline.
-
 
     Returns
     -------
@@ -106,7 +82,7 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
         - ``lines``: `.LineCollection` of streamlines
 
         - ``arrows``: `.PatchCollection` containing `.FancyArrowPatch`
-          objects representing the arrows half-way along streamlines.
+          objects representing the arrows half-way along stream lines.
 
         This container will probably change in the future to allow changes
         to the colormap, alpha, etc. for both lines and arrows, but these
@@ -115,21 +91,6 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
     grid = Grid(x, y)
     mask = StreamMask(density)
     dmap = DomainMap(grid, mask)
-
-    if integration_max_step_scale <= 0.0:
-        raise ValueError(
-            "The value of integration_max_step_scale must be > 0, " +
-            f"got {integration_max_step_scale}"
-        )
-
-    if integration_max_error_scale <= 0.0:
-        raise ValueError(
-            "The value of integration_max_error_scale must be > 0, " +
-            f"got {integration_max_error_scale}"
-        )
-
-    if num_arrows < 0:
-        raise ValueError(f"The value of num_arrows must be >= 0, got {num_arrows=}")
 
     if zorder is None:
         zorder = mlines.Line2D.zorder
@@ -141,7 +102,8 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
     if color is None:
         color = axes._get_lines.get_next_color()
 
-    linewidth = mpl._val_or_rc(linewidth, 'lines.linewidth')
+    if linewidth is None:
+        linewidth = matplotlib.rcParams['lines.linewidth']
 
     line_kw = {}
     arrow_kw = dict(arrowstyle=arrowstyle, mutation_scale=10 * arrowsize)
@@ -190,9 +152,7 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
         for xm, ym in _gen_starting_points(mask.shape):
             if mask[ym, xm] == 0:
                 xg, yg = dmap.mask2grid(xm, ym)
-                t = integrate(xg, yg, broken_streamlines,
-                              integration_max_step_scale,
-                              integration_max_error_scale)
+                t = integrate(xg, yg, broken_streamlines)
                 if t is not None:
                     trajectories.append(t)
     else:
@@ -202,8 +162,8 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
         for xs, ys in sp2:
             if not (grid.x_origin <= xs <= grid.x_origin + grid.width and
                     grid.y_origin <= ys <= grid.y_origin + grid.height):
-                raise ValueError(f"Starting point ({xs}, {ys}) outside of "
-                                 "data boundaries")
+                raise ValueError("Starting point ({}, {}) outside of data "
+                                 "boundaries".format(xs, ys))
 
         # Convert start_points from data to array coords
         # Shift the seed points from the bottom left of the data so that
@@ -220,15 +180,14 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
             xg = np.clip(xg, 0, grid.nx - 1)
             yg = np.clip(yg, 0, grid.ny - 1)
 
-            t = integrate(xg, yg, broken_streamlines, integration_max_step_scale,
-                          integration_max_error_scale)
+            t = integrate(xg, yg, broken_streamlines)
             if t is not None:
                 trajectories.append(t)
 
     if use_multicolor_lines:
         if norm is None:
             norm = mcolors.Normalize(color.min(), color.max())
-        cmap = colorizer._ensure_cmap(cmap)
+        cmap = cm.get_cmap(cmap)
 
     streamlines = []
     arrows = []
@@ -239,39 +198,28 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
         tx += grid.x_origin
         ty += grid.y_origin
 
-        # Create multiple tiny segments if varying width or color is given
-        if isinstance(linewidth, np.ndarray) or use_multicolor_lines:
-            points = np.transpose([tx, ty]).reshape(-1, 1, 2)
-            streamlines.extend(np.hstack([points[:-1], points[1:]]))
-        else:
-            points = np.transpose([tx, ty])
-            streamlines.append(points)
+        points = np.transpose([tx, ty]).reshape(-1, 1, 2)
+        streamlines.extend(np.hstack([points[:-1], points[1:]]))
 
-        # Distance along streamline
+        # Add arrows half way along each trajectory.
         s = np.cumsum(np.hypot(np.diff(tx), np.diff(ty)))
+        n = np.searchsorted(s, s[-1] / 2.)
+        arrow_tail = (tx[n], ty[n])
+        arrow_head = (np.mean(tx[n:n + 2]), np.mean(ty[n:n + 2]))
+
         if isinstance(linewidth, np.ndarray):
             line_widths = interpgrid(linewidth, tgx, tgy)[:-1]
             line_kw['linewidth'].extend(line_widths)
+            arrow_kw['linewidth'] = line_widths[n]
+
         if use_multicolor_lines:
             color_values = interpgrid(color, tgx, tgy)[:-1]
             line_colors.append(color_values)
+            arrow_kw['color'] = cmap(norm(color_values[n]))
 
-        # Add arrows along each trajectory.
-        for x in range(1, num_arrows+1):
-            # Get index of distance along streamline to place arrow
-            idx = np.searchsorted(s, s[-1] * (x/(num_arrows+1)))
-            arrow_tail = (tx[idx], ty[idx])
-            arrow_head = (np.mean(tx[idx:idx + 2]), np.mean(ty[idx:idx + 2]))
-
-            if isinstance(linewidth, np.ndarray):
-                arrow_kw['linewidth'] = line_widths[idx]
-
-            if use_multicolor_lines:
-                arrow_kw['color'] = cmap(norm(color_values[idx]))
-
-            p = patches.FancyArrowPatch(
-                arrow_tail, arrow_head, transform=transform, **arrow_kw)
-            arrows.append(p)
+        p = patches.FancyArrowPatch(
+            arrow_tail, arrow_head, transform=transform, **arrow_kw)
+        arrows.append(p)
 
     lc = mcollections.LineCollection(
         streamlines, transform=transform, **line_kw)
@@ -283,7 +231,7 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
         lc.set_norm(norm)
     axes.add_collection(lc)
 
-    ac = mcollections.PatchCollection(arrows)
+    ac = matplotlib.collections.PatchCollection(arrows)
     # Adding the collection itself is broken; see #2341.
     for p in arrows:
         axes.add_patch(p)
@@ -337,7 +285,8 @@ class DomainMap:
 
     def grid2mask(self, xi, yi):
         """Return nearest space in mask-coords from given grid-coords."""
-        return round(xi * self.x_grid2mask), round(yi * self.y_grid2mask)
+        return (int(xi * self.x_grid2mask + 0.5),
+                int(yi * self.y_grid2mask + 0.5))
 
     def mask2grid(self, xm, ym):
         return xm * self.x_mask2grid, ym * self.y_mask2grid
@@ -493,15 +442,11 @@ def _get_integrator(u, v, dmap, minlength, maxlength, integration_direction):
 
     # rescale velocity onto grid-coordinates for integrations.
     u, v = dmap.data2grid(u, v)
-    # interpgrid indexes these arrays one scalar at a time at every
-    # integration step, and MaskedArray scalar indexing is slow.  Use plain
-    # arrays with masked cells set to NaN; interpgrid stops on NaN instead.
-    u, v = (np.ma.filled(arr, np.nan) for arr in (u, v))
 
     # speed (path length) will be in axes-coordinates
     u_ax = u / (dmap.grid.nx - 1)
     v_ax = v / (dmap.grid.ny - 1)
-    speed = np.sqrt(u_ax ** 2 + v_ax ** 2)
+    speed = np.ma.sqrt(u_ax ** 2 + v_ax ** 2)
 
     def forward_time(xi, yi):
         if not dmap.grid.within_grid(xi, yi):
@@ -518,8 +463,7 @@ def _get_integrator(u, v, dmap, minlength, maxlength, integration_direction):
         dxi, dyi = forward_time(xi, yi)
         return -dxi, -dyi
 
-    def integrate(x0, y0, broken_streamlines=True, integration_max_step_scale=1.0,
-                  integration_max_error_scale=1.0):
+    def integrate(x0, y0, broken_streamlines=True):
         """
         Return x, y grid-coordinates of trajectory based on starting point.
 
@@ -539,18 +483,14 @@ def _get_integrator(u, v, dmap, minlength, maxlength, integration_direction):
             return None
         if integration_direction in ['both', 'backward']:
             s, xyt = _integrate_rk12(x0, y0, dmap, backward_time, maxlength,
-                                     broken_streamlines,
-                                     integration_max_step_scale,
-                                     integration_max_error_scale)
+                                     broken_streamlines)
             stotal += s
             xy_traj += xyt[::-1]
 
         if integration_direction in ['both', 'forward']:
             dmap.reset_start_point(x0, y0)
             s, xyt = _integrate_rk12(x0, y0, dmap, forward_time, maxlength,
-                                     broken_streamlines,
-                                     integration_max_step_scale,
-                                     integration_max_error_scale)
+                                     broken_streamlines)
             stotal += s
             xy_traj += xyt[1:]
 
@@ -563,13 +503,20 @@ def _get_integrator(u, v, dmap, minlength, maxlength, integration_direction):
     return integrate
 
 
+@_api.deprecated("3.5")
+def get_integrator(u, v, dmap, minlength, maxlength, integration_direction):
+    xy_traj = _get_integrator(
+        u, v, dmap, minlength, maxlength, integration_direction)
+    return (None if xy_traj is None
+            else ([], []) if not len(xy_traj)
+            else [*zip(*xy_traj)])
+
+
 class OutOfBounds(IndexError):
     pass
 
 
-def _integrate_rk12(x0, y0, dmap, f, maxlength, broken_streamlines=True,
-                    integration_max_step_scale=1.0,
-                    integration_max_error_scale=1.0):
+def _integrate_rk12(x0, y0, dmap, f, maxlength, broken_streamlines=True):
     """
     2nd-order Runge-Kutta algorithm with adaptive step size.
 
@@ -595,7 +542,7 @@ def _integrate_rk12(x0, y0, dmap, f, maxlength, broken_streamlines=True,
     # This error is below that needed to match the RK4 integrator. It
     # is set for visual reasons -- too low and corners start
     # appearing ugly and jagged. Can be tuned.
-    maxerror = 0.003 * integration_max_error_scale
+    maxerror = 0.003
 
     # This limit is important (for all integrators) to avoid the
     # trajectory skipping some mask cells. We could relax this
@@ -604,7 +551,6 @@ def _integrate_rk12(x0, y0, dmap, f, maxlength, broken_streamlines=True,
     # nature of the interpolation, this doesn't boost speed by much
     # for quite a bit of complexity.
     maxds = min(1. / dmap.mask.nx, 1. / dmap.mask.ny, 0.1)
-    maxds *= integration_max_step_scale
 
     ds = maxds
     stotal = 0
@@ -725,7 +671,7 @@ def interpgrid(a, xi, yi):
     ai = a0 * (1 - yt) + a1 * yt
 
     if not isinstance(xi, np.ndarray):
-        if np.isnan(ai):
+        if np.ma.is_masked(ai):
             raise TerminateTrajectory
 
     return ai
