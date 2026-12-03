@@ -15,11 +15,12 @@ the Quiver code.
 """
 
 import math
+import weakref
 
 import numpy as np
 from numpy import ma
 
-from matplotlib import _api, cbook, _docstring
+from matplotlib import _api, cbook, _docstring, font_manager
 import matplotlib.artist as martist
 import matplotlib.collections as mcollections
 from matplotlib.patches import CirclePolygon
@@ -27,16 +28,15 @@ import matplotlib.text as mtext
 import matplotlib.transforms as transforms
 
 
-_quiver_doc = r"""
+_quiver_doc = """
 Plot a 2D field of arrows.
 
 Call signature::
 
-  quiver([X, Y], U, V, [C], /, **kwargs)
+  quiver([X, Y], U, V, [C], **kwargs)
 
 *X*, *Y* define the arrow locations, *U*, *V* define the arrow directions, and
-*C* optionally sets the color. The arguments *X*, *Y*, *U*, *V*, *C* are
-positional-only.
+*C* optionally sets the color.
 
 **Arrow length**
 
@@ -73,7 +73,7 @@ U, V : 1D or 2D array-like
     of these components (in data or in screen space) depends on *angles*.
 
     *U* and *V* must have the same number of elements, matching the number of
-    arrow locations in *X*, *Y*. *U* and *V* may be masked. Locations masked
+    arrow locations in  *X*, *Y*. *U* and *V* may be masked. Locations masked
     in any of *U*, *V*, and *C* will not be drawn.
 
 C : 1D or 2D array-like, optional
@@ -87,19 +87,14 @@ C : 1D or 2D array-like, optional
 angles : {'uv', 'xy'} or array-like, default: 'uv'
     Method for determining the angle of the arrows.
 
-    - 'uv':  Arrow directions are based on
-      :ref:`display coordinates <coordinate-systems>`; i.e. a 45° angle will
-      always show up as diagonal on the screen, irrespective of figure or Axes
-      aspect ratio or Axes data ranges. This is useful when the arrows represent
-      a quantity whose direction is not tied to the x and y data coordinates.
+    - 'uv': Arrow direction in screen coordinates. Use this if the arrows
+      symbolize a quantity that is not based on *X*, *Y* data coordinates.
 
       If *U* == *V* the orientation of the arrow on the plot is 45 degrees
-      counter-clockwise from the horizontal axis (positive to the right).
+      counter-clockwise from the  horizontal axis (positive to the right).
 
     - 'xy': Arrow direction in data coordinates, i.e. the arrows point from
-      (x, y) to (x+u, y+v). This is ideal for vector fields or gradient plots
-      where the arrows should directly represent movements or gradients in the
-      x and y directions.
+      (x, y) to (x+u, y+v). Use this e.g. for plotting a gradient field.
 
     - Arbitrary angles may be specified explicitly as an array of values
       in degrees, counter-clockwise from the horizontal axis.
@@ -107,74 +102,38 @@ angles : {'uv', 'xy'} or array-like, default: 'uv'
       In this case *U*, *V* is only used to determine the length of the
       arrows.
 
-      For example, ``angles=[30, 60, 90]`` will orient the arrows at 30, 60, and 90
-      degrees respectively, regardless of the *U* and *V* components.
-
     Note: inverting a data axis will correspondingly invert the
     arrows only with ``angles='xy'``.
 
-pivot : {'tail', 'middle', 'tip'}, default: 'tail'
+pivot : {'tail', 'mid', 'middle', 'tip'}, default: 'tail'
     The part of the arrow that is anchored to the *X*, *Y* grid. The arrow
     rotates about this point.
 
-    .. admonition:: Discouraged
-
-        'mid' is a synonym for 'middle', which is retained for backwards
-        compatibility.  New code should use 'middle'.
+    'mid' is a synonym for 'middle'.
 
 scale : float, optional
     Scales the length of the arrow inversely.
 
-    Number of data values represented by one unit of arrow length on the plot.
-    For example, if the data represents velocity in meters per second (m/s), the
-    scale parameter determines how many meters per second correspond to one unit of
-    arrow length relative to the width of the plot.
-    Smaller scale parameter makes the arrow longer.
+    Number of data units per arrow length unit, e.g., m/s per plot width; a
+    smaller scale parameter makes the arrow longer. Default is *None*.
 
-    By default, an autoscaling algorithm is used to scale the arrow length to a
-    reasonable size, which is based on the average vector length and the number of
-    vectors.
+    If *None*, a simple autoscaling algorithm is used, based on the average
+    vector length and the number of vectors. The arrow length unit is given by
+    the *scale_units* parameter.
 
-    The arrow length unit is given by the *scale_units* parameter.
+scale_units : {'width', 'height', 'dots', 'inches', 'x', 'y', 'xy'}, optional
+    If the *scale* kwarg is *None*, the arrow length unit. Default is *None*.
 
-scale_units : {'width', 'height', 'dots', 'inches', 'x', 'y', 'xy'}, default: 'width'
-    The physical image unit, which is used for rendering the scaled arrow data U, V.
+    e.g. *scale_units* is 'inches', *scale* is 2.0, and ``(u, v) = (1, 0)``,
+    then the vector will be 0.5 inches long.
 
-    The rendered arrow length is given by:
+    If *scale_units* is 'width' or 'height', then the vector will be half the
+    width/height of the axes.
 
-    - length in x direction = :math:`\frac{u}{\mathrm{scale}}\,\mathrm{scale\_unit}`
-    - length in y direction = :math:`\frac{v}{\mathrm{scale}}\,\mathrm{scale\_unit}`
-    For example, ``(u, v) = (0.5, 0)`` with ``scale=10, scale_units="width"`` results
-    in a horizontal arrow with a length of *0.5 / 10 * "width"*, i.e. 0.05 times the
-    Axes width.
-
-    Supported values are:
-
-    - 'width' or 'height': The arrow length is scaled relative to the width or height
-       of the Axes.
-       For example, ``scale_units='width', scale=1.0``, will result in an arrow length
-       of width of the Axes.
-
-    - 'dots': The arrow length of the arrows is in measured in display dots (pixels).
-
-    - 'inches': Arrow lengths are scaled based on the DPI (dots per inch) of the figure.
-       This ensures that the arrows have a consistent physical size on the figure,
-       in inches, regardless of data values or plot scaling.
-       For example, ``(u, v) = (1, 0)`` with ``scale_units='inches', scale=2`` results
-       in a 0.5 inch-long arrow.
-
-    - 'x' or 'y': The arrow length is scaled relative to the x or y axis units.
-       For example, ``(u, v) = (0, 1)`` with ``scale_units='x', scale=1`` results
-       in a vertical arrow with the length of 1 x-axis unit.
-
-    - 'xy': Arrow length will be same as 'x' or 'y' units.
-       This is useful for creating vectors in the x-y plane where u and v have
-       the same units as x and y. To plot vectors in the x-y plane with u and v having
-       the same units as x and y, use ``angles='xy', scale_units='xy', scale=1``.
-
-    Note: Setting *scale_units* without setting scale does not have any effect because
-    the scale units only differ by a constant factor and that is rescaled through
-    autoscaling.
+    If *scale_units* is 'x' then the vector will be 0.5 x-axis
+    units. To plot vectors in the x-y plane, with u and v having
+    the same units as x and y, use
+    ``angles='xy', scale_units='xy', scale=1``.
 
 units : {'width', 'height', 'dots', 'inches', 'x', 'y', 'xy'}, default: 'width'
     Affects the arrow size (except for the length). In particular, the shaft
@@ -192,9 +151,9 @@ units : {'width', 'height', 'dots', 'inches', 'x', 'y', 'xy'}, default: 'width'
     =================  =================   ==================
     units              zoom                figure size change
     =================  =================   ==================
-    'x', 'y', 'xy'     arrow size scales   —
-    'width', 'height'  —                   arrow size scales
-    'dots', 'inches'   —                   —
+    'x', 'y', 'xy'     arrow size scales   -
+    'width', 'height'  -                   arrow size scales
+    'dots', 'inches'   -                   -
     =================  =================   ==================
 
 width : float, optional
@@ -221,7 +180,7 @@ minlength : float, default: 1
     Minimum length as a multiple of shaft width; if an arrow length
     is less than this, plot a dot (hexagon) of this diameter instead.
 
-color : :mpltype:`color` or list :mpltype:`color`, optional
+color : color or color sequence, optional
     Explicit color(s) for the arrows. If *C* has been set, *color* has no
     effect.
 
@@ -271,7 +230,7 @@ get other head shapes:
   of the head in forward direction so that the arrow head looks broken.
 """ % _docstring.interpd.params
 
-_docstring.interpd.register(quiver_doc=_quiver_doc)
+_docstring.interpd.update(quiver_doc=_quiver_doc)
 
 
 class QuiverKey(martist.Artist):
@@ -282,8 +241,7 @@ class QuiverKey(martist.Artist):
 
     def __init__(self, Q, X, Y, U, label,
                  *, angle=0, coordinates='axes', color=None, labelsep=0.1,
-                 labelpos='N', labelcolor=None, fontproperties=None,
-                 zorder=None, **kwargs):
+                 labelpos='N', labelcolor=None, fontproperties=None, **kwargs):
         """
         Add a key to a quiver plot.
 
@@ -296,7 +254,7 @@ class QuiverKey(martist.Artist):
 
         Parameters
         ----------
-        Q : `~matplotlib.quiver.Quiver`
+        Q : `matplotlib.quiver.Quiver`
             A `.Quiver` object as returned by a call to `~.Axes.quiver()`.
         X, Y : float
             The location of the key.
@@ -306,7 +264,7 @@ class QuiverKey(martist.Artist):
             The key label (e.g., length and units of the key).
         angle : float, default: 0
             The angle of the key arrow, in degrees anti-clockwise from the
-            horizontal axis.
+            x-axis.
         coordinates : {'axes', 'figure', 'data', 'inches'}, default: 'axes'
             Coordinate system and units for *X*, *Y*: 'axes' and 'figure' are
             normalized coordinate systems with (0, 0) in the lower left and
@@ -314,21 +272,19 @@ class QuiverKey(martist.Artist):
             (used for the locations of the vectors in the quiver plot itself);
             'inches' is position in the figure in inches, with (0, 0) at the
             lower left corner.
-        color : :mpltype:`color`
+        color : color
             Overrides face and edge colors from *Q*.
         labelpos : {'N', 'S', 'E', 'W'}
             Position the label above, below, to the right, to the left of the
             arrow, respectively.
         labelsep : float, default: 0.1
             Distance in inches between the arrow and the label.
-        labelcolor : :mpltype:`color`, default: :rc:`text.color`
+        labelcolor : color, default: :rc:`text.color`
             Label color.
         fontproperties : dict, optional
             A dictionary with keyword arguments accepted by the
             `~matplotlib.font_manager.FontProperties` initializer:
             *family*, *style*, *variant*, *size*, *weight*.
-        zorder : float
-            The zorder of the key. The default is 0.1 above *Q*.
         **kwargs
             Any additional keyword arguments are used to override vector
             properties taken from *Q*.
@@ -343,84 +299,104 @@ class QuiverKey(martist.Artist):
         self.color = color
         self.label = label
         self._labelsep_inches = labelsep
+        self.labelsep = (self._labelsep_inches * Q.axes.figure.dpi)
+
+        # try to prevent closure over the real self
+        weak_self = weakref.ref(self)
+
+        def on_dpi_change(fig):
+            self_weakref = weak_self()
+            if self_weakref is not None:
+                self_weakref.labelsep = self_weakref._labelsep_inches * fig.dpi
+                # simple brute force update works because _init is called at
+                # the start of draw.
+                self_weakref._initialized = False
+
+        self._cid = Q.axes.figure.callbacks.connect(
+            'dpi_changed', on_dpi_change)
 
         self.labelpos = labelpos
-        self._kw = kwargs  # Remove when kw deprecation elapses.
-        self.vector = mcollections.PolyCollection(
-            [], **{**self.Q.polykw, **kwargs})
+        self.labelcolor = labelcolor
+        self.fontproperties = fontproperties or dict()
+        self.kw = kwargs
+        _fp = self.fontproperties
+        # boxprops = dict(facecolor='red')
         self.text = mtext.Text(
-            text=label,
+            text=label,  # bbox=boxprops,
             horizontalalignment=self.halign[self.labelpos],
             verticalalignment=self.valign[self.labelpos],
-            fontproperties=fontproperties or {})
-        if labelcolor is not None:
-            self.text.set_color(labelcolor)
-        self._dpi_at_last_init = None
-        self.zorder = zorder if zorder is not None else Q.zorder + 0.1
+            fontproperties=font_manager.FontProperties._from_any(_fp))
 
-    kw = _api.deprecated("3.11")(  # Also remove self._kw when deprecation elapses.
-        property(lambda self: self._kw))
-    fontproperties = _api.deprecated(
-        "3.11", alternative="quiverkey.text.get_fontproperties()")(
-            property(lambda self: self.text.get_fontproperties()))
-    labelcolor = _api.deprecated(
-        "3.11", alternative="quiverkey.text.get_color()")(
-            property(lambda self: self.text.get_color()))
-    verts = _api.deprecated(
-        "3.11", alternative="[p.vertices for p in quiverkey.vector.get_paths()]")(
-            property(lambda self: [p.vertices for p in self.vector.get_paths()]))
+        if self.labelcolor is not None:
+            self.text.set_color(self.labelcolor)
+        self._initialized = False
+        self.zorder = Q.zorder + 0.1
 
-    @property
-    def labelsep(self):
-        return self._labelsep_inches * self.Q.axes.get_figure(root=True).dpi
+    def remove(self):
+        # docstring inherited
+        self.Q.axes.figure.callbacks.disconnect(self._cid)
+        self._cid = None
+        super().remove()  # pass the remove call up the stack
 
     def _init(self):
-        if False:  # self._dpi_at_last_init == self.axes.get_figure().dpi
-            return
-        if self.Q._dpi_at_last_init != self.Q.axes.get_figure(root=True).dpi:
-            self.Q._init()
-        self._set_transform()
-        with cbook._setattr_cm(self.Q, pivot=self.pivot[self.labelpos],
-                               # Hack: save and restore the Umask
-                               Umask=ma.nomask):
-            u = self.U * np.cos(np.radians([self.angle]))
-            v = self.U * np.sin(np.radians([self.angle]))
-            verts = self.Q._make_verts([[0., 0.]], u, v, 'uv')
-        self.vector.set(
-            verts=verts,
-            offsets=[(self.X, self.Y)],
-            offset_transform=self.get_transform(),
-            transform=self.Q.get_transform(),
-            figure=self.get_figure(),
-        )
-        if self.color is not None:
-            self.vector.set_color(self.color)
-        self._dpi_at_last_init = self.Q.axes.get_figure(root=True).dpi
+        if True:  # not self._initialized:
+            if not self.Q._initialized:
+                self.Q._init()
+            self._set_transform()
+            with cbook._setattr_cm(self.Q, pivot=self.pivot[self.labelpos],
+                                   # Hack: save and restore the Umask
+                                   Umask=ma.nomask):
+                u = self.U * np.cos(np.radians(self.angle))
+                v = self.U * np.sin(np.radians(self.angle))
+                angle = (self.Q.angles if isinstance(self.Q.angles, str)
+                         else 'uv')
+                self.verts = self.Q._make_verts(
+                    np.array([u]), np.array([v]), angle)
+            kwargs = self.Q.polykw
+            kwargs.update(self.kw)
+            self.vector = mcollections.PolyCollection(
+                self.verts,
+                offsets=[(self.X, self.Y)],
+                offset_transform=self.get_transform(),
+                **kwargs)
+            if self.color is not None:
+                self.vector.set_color(self.color)
+            self.vector.set_transform(self.Q.get_transform())
+            self.vector.set_figure(self.get_figure())
+            self._initialized = True
 
-    def _text_shift(self):
-        return {
-            "N": (0, +self.labelsep),
-            "S": (0, -self.labelsep),
-            "E": (+self.labelsep, 0),
-            "W": (-self.labelsep, 0),
-        }[self.labelpos]
+    def _text_x(self, x):
+        if self.labelpos == 'E':
+            return x + self.labelsep
+        elif self.labelpos == 'W':
+            return x - self.labelsep
+        else:
+            return x
+
+    def _text_y(self, y):
+        if self.labelpos == 'N':
+            return y + self.labelsep
+        elif self.labelpos == 'S':
+            return y - self.labelsep
+        else:
+            return y
 
     @martist.allow_rasterization
     def draw(self, renderer):
         self._init()
         self.vector.draw(renderer)
-        pos = self.get_transform().transform((self.X, self.Y))
-        self.text.set_position(pos + self._text_shift())
+        x, y = self.get_transform().transform((self.X, self.Y))
+        self.text.set_x(self._text_x(x))
+        self.text.set_y(self._text_y(y))
         self.text.draw(renderer)
         self.stale = False
 
     def _set_transform(self):
-        fig = self.Q.axes.get_figure(root=False)
-        self.set_transform(_api.getitem_checked({
+        self.set_transform(_api.check_getitem({
             "data": self.Q.axes.transData,
             "axes": self.Q.axes.transAxes,
-            "figure": fig.transFigure,
-            "inches": fig.dpi_scale_trans,
+            "figure": self.Q.axes.figure.transFigure,
+            "inches": self.Q.axes.figure.dpi_scale_trans,
         }, coordinates=self.coord))
 
     def set_figure(self, fig):
@@ -428,8 +404,9 @@ class QuiverKey(martist.Artist):
         self.text.set_figure(fig)
 
     def contains(self, mouseevent):
-        if self._different_canvas(mouseevent):
-            return False, {}
+        inside, info = self._default_contains(mouseevent)
+        if inside is not None:
+            return inside, info
         # Maybe the dictionary should allow one to
         # distinguish between a text hit and a vector hit.
         if (self.text.contains(mouseevent)[0] or
@@ -459,19 +436,20 @@ def _parse_args(*args, caller_name='function'):
     """
     X = Y = C = None
 
-    nargs = len(args)
-    if nargs == 2:
+    len_args = len(args)
+    if len_args == 2:
         # The use of atleast_1d allows for handling scalar arguments while also
         # keeping masked arrays
         U, V = np.atleast_1d(*args)
-    elif nargs == 3:
+    elif len_args == 3:
         U, V, C = np.atleast_1d(*args)
-    elif nargs == 4:
+    elif len_args == 4:
         X, Y, U, V = np.atleast_1d(*args)
-    elif nargs == 5:
+    elif len_args == 5:
         X, Y, U, V, C = np.atleast_1d(*args)
     else:
-        raise _api.nargs_error(caller_name, takes="from 2 to 5", given=nargs)
+        raise TypeError(f'{caller_name} takes 2-5 positional arguments but '
+                        f'{len_args} were given')
 
     nr, nc = (1, U.shape[0]) if U.ndim == 1 else U.shape
 
@@ -479,13 +457,13 @@ def _parse_args(*args, caller_name='function'):
         X = X.ravel()
         Y = Y.ravel()
         if len(X) == nc and len(Y) == nr:
-            X, Y = (a.ravel() for a in np.meshgrid(X, Y))
+            X, Y = [a.ravel() for a in np.meshgrid(X, Y)]
         elif len(X) != len(Y):
             raise ValueError('X and Y must be the same size, but '
                              f'X.size is {X.size} and Y.size is {Y.size}.')
     else:
         indexgrid = np.meshgrid(np.arange(nc), np.arange(nr))
-        X, Y = (np.ravel(a) for a in indexgrid)
+        X, Y = [np.ravel(a) for a in indexgrid]
     # Size validation for U, V, C is left to the set_UVC method.
     return X, Y, U, V, C
 
@@ -500,8 +478,11 @@ class Quiver(mcollections.PolyCollection):
     """
     Specialized PolyCollection for arrows.
 
-    Use set_UVC to change the size, orientation, and color of the
-    arrows; their locations can be set using set_offsets().
+    The only API method is set_UVC(), which can be used
+    to change the size, orientation, and color of the
+    arrows; their locations are fixed when the class is
+    instantiated.  Possibly this method will be useful
+    in animations.
 
     Much of the work in this class is done in the draw()
     method so that as much information as possible is available
@@ -525,7 +506,7 @@ class Quiver(mcollections.PolyCollection):
         %s
         """
         self._axes = ax  # The attr actually set by the Artist.axes property.
-        X, Y, U, V, C = _parse_args(*args, caller_name='quiver')
+        X, Y, U, V, C = _parse_args(*args, caller_name='quiver()')
         self.X = X
         self.Y = Y
         self.XY = np.column_stack((X, Y))
@@ -553,7 +534,26 @@ class Quiver(mcollections.PolyCollection):
                          closed=False, **kwargs)
         self.polykw = kwargs
         self.set_UVC(U, V, C)
-        self._dpi_at_last_init = None
+        self._initialized = False
+
+        weak_self = weakref.ref(self)  # Prevent closure over the real self.
+
+        def on_dpi_change(fig):
+            self_weakref = weak_self()
+            if self_weakref is not None:
+                # vertices depend on width, span which in turn depend on dpi
+                self_weakref._new_UV = True
+                # simple brute force update works because _init is called at
+                # the start of draw.
+                self_weakref._initialized = False
+
+        self._cid = ax.figure.callbacks.connect('dpi_changed', on_dpi_change)
+
+    def remove(self):
+        # docstring inherited
+        self.axes.figure.callbacks.disconnect(self._cid)
+        self._cid = None
+        super().remove()  # pass the remove call up the stack
 
     def _init(self):
         """
@@ -562,7 +562,7 @@ class Quiver(mcollections.PolyCollection):
         """
         # It seems that there are not enough event notifications
         # available to have this work on an as-needed basis at present.
-        if True:  # self._dpi_at_last_init != self.axes.figure.dpi
+        if True:  # not self._initialized:
             trans = self._set_transform()
             self.span = trans.inverted().transform_bbox(self.axes.bbox).width
             if self.width is None:
@@ -570,11 +570,10 @@ class Quiver(mcollections.PolyCollection):
                 self.width = 0.06 * self.span / sn
 
             # _make_verts sets self.scale if not already specified
-            if (self._dpi_at_last_init != self.axes.get_figure(root=True).dpi
-                    and self.scale is None):
-                self._make_verts(self.XY, self.U, self.V, self.angles)
+            if not self._initialized and self.scale is None:
+                self._make_verts(self.U, self.V, self.angles)
 
-            self._dpi_at_last_init = self.axes.get_figure(root=True).dpi
+            self._initialized = True
 
     def get_datalim(self, transData):
         trans = self.get_transform()
@@ -588,8 +587,9 @@ class Quiver(mcollections.PolyCollection):
     @martist.allow_rasterization
     def draw(self, renderer):
         self._init()
-        verts = self._make_verts(self.XY, self.U, self.V, self.angles)
+        verts = self._make_verts(self.U, self.V, self.angles)
         self.set_verts(verts, closed=False)
+        self._new_UV = False
         super().draw(renderer)
         self.stale = False
 
@@ -618,20 +618,21 @@ class Quiver(mcollections.PolyCollection):
         self.Umask = mask
         if C is not None:
             self.set_array(C)
+        self._new_UV = True
         self.stale = True
 
     def _dots_per_unit(self, units):
         """Return a scale factor for converting from units to pixels."""
         bb = self.axes.bbox
         vl = self.axes.viewLim
-        return _api.getitem_checked({
+        return _api.check_getitem({
             'x': bb.width / vl.width,
             'y': bb.height / vl.height,
             'xy': np.hypot(*bb.size) / np.hypot(*vl.size),
             'width': bb.width,
             'height': bb.height,
             'dots': 1.,
-            'inches': self.axes.get_figure(root=True).dpi,
+            'inches': self.axes.figure.dpi,
         }, units=units)
 
     def _set_transform(self):
@@ -645,38 +646,33 @@ class Quiver(mcollections.PolyCollection):
         self.set_transform(trans)
         return trans
 
-    # Calculate angles and lengths for segment between (x, y), (x+u, y+v)
-    def _angles_lengths(self, XY, U, V, eps=1):
-        xy = self.axes.transData.transform(XY)
+    def _angles_lengths(self, U, V, eps=1):
+        xy = self.axes.transData.transform(self.XY)
         uv = np.column_stack((U, V))
-        xyp = self.axes.transData.transform(XY + eps * uv)
+        xyp = self.axes.transData.transform(self.XY + eps * uv)
         dxy = xyp - xy
         angles = np.arctan2(dxy[:, 1], dxy[:, 0])
         lengths = np.hypot(*dxy.T) / eps
         return angles, lengths
 
-    # XY is stacked [X, Y].
-    # See quiver() doc for meaning of X, Y, U, V, angles.
-    def _make_verts(self, XY, U, V, angles):
+    def _make_verts(self, U, V, angles):
         uv = (U + V * 1j)
         str_angles = angles if isinstance(angles, str) else ''
         if str_angles == 'xy' and self.scale_units == 'xy':
             # Here eps is 1 so that if we get U, V by diffing
             # the X, Y arrays, the vectors will connect the
             # points, regardless of the axis scaling (including log).
-            angles, lengths = self._angles_lengths(XY, U, V, eps=1)
+            angles, lengths = self._angles_lengths(U, V, eps=1)
         elif str_angles == 'xy' or self.scale_units == 'xy':
             # Calculate eps based on the extents of the plot
             # so that we don't end up with roundoff error from
             # adding a small number to a large.
             eps = np.abs(self.axes.dataLim.extents).max() * 0.001
-            angles, lengths = self._angles_lengths(XY, U, V, eps=eps)
-
+            angles, lengths = self._angles_lengths(U, V, eps=eps)
         if str_angles and self.scale_units == 'xy':
             a = lengths
         else:
             a = np.abs(uv)
-
         if self.scale is None:
             sn = max(10, math.sqrt(self.N))
             if self.Umask is not ma.nomask:
@@ -686,7 +682,6 @@ class Quiver(mcollections.PolyCollection):
             # crude auto-scaling
             # scale is typical arrow length as a multiple of the arrow width
             scale = 1.8 * amean * sn / self.span
-
         if self.scale_units is None:
             if self.scale is None:
                 self.scale = scale
@@ -778,20 +773,21 @@ class Quiver(mcollections.PolyCollection):
         # Mask handling is deferred to the caller, _make_verts.
         return X, Y
 
+    quiver_doc = _quiver_doc
+
 
 _barbs_doc = r"""
-Plot a 2D field of wind barbs.
+Plot a 2D field of barbs.
 
 Call signature::
 
-  barbs([X, Y], U, V, [C], /, **kwargs)
+  barbs([X, Y], U, V, [C], **kwargs)
 
 Where *X*, *Y* define the barb locations, *U*, *V* define the barb
 directions, and *C* optionally sets the color.
 
-The arguments *X*, *Y*, *U*, *V*, *C* are positional-only and may be
-1D or 2D. *U*, *V*, *C* may be masked arrays, but masked *X*, *Y*
-are not supported at present.
+All arguments may be 1D or 2D. *U*, *V*, *C* may be masked arrays, but masked
+*X*, *Y* are not supported at present.
 
 Barbs are traditionally used in meteorology as a way to plot the speed
 and direction of wind observations, but can technically be used to
@@ -850,12 +846,12 @@ pivot : {'tip', 'middle'} or float, default: 'tip'
     rotates about this point. This can also be a number, which shifts the
     start of the barb that many points away from grid point.
 
-barbcolor : :mpltype:`color` or color sequence
+barbcolor : color or color sequence
     The color of all parts of the barb except for the flags.  This parameter
     is analogous to the *edgecolor* parameter for polygons, which can be used
     instead. However this parameter will override facecolor.
 
-flagcolor : :mpltype:`color` or color sequence
+flagcolor : color or color sequence
     The color of any flags on the barb.  This parameter is analogous to the
     *facecolor* parameter for polygons, which can be used instead. However,
     this parameter will override facecolor.  If this is not set (and *C* has
@@ -916,7 +912,7 @@ data : indexable object, optional
     %(PolyCollection:kwdoc)s
 """ % _docstring.interpd.params
 
-_docstring.interpd.register(barbs_doc=_barbs_doc)
+_docstring.interpd.update(barbs_doc=_barbs_doc)
 
 
 class Barbs(mcollections.PolyCollection):
@@ -928,16 +924,14 @@ class Barbs(mcollections.PolyCollection):
     are changed using the :meth:`set_offsets` collection method.
     Possibly this method will be useful in animations.
 
-    There is one internal function :meth:`!_find_tails` which finds
+    There is one internal function :meth:`_find_tails` which finds
     exactly what should be put on the barb given the vector magnitude.
-    From there :meth:`!_make_barbs` is used to find the vertices of the
+    From there :meth:`_make_barbs` is used to find the vertices of the
     polygon to represent the barb based on this information.
     """
-
     # This may be an abuse of polygons here to render what is essentially maybe
     # 1 triangle and a series of lines.  It works fine as far as I can tell
     # however.
-
     @_docstring.interpd
     def __init__(self, ax, *args,
                  pivot='tip', length=7, barbcolor=None, flagcolor=None,
@@ -982,7 +976,7 @@ class Barbs(mcollections.PolyCollection):
             kwargs['linewidth'] = 1
 
         # Parse out the data arrays from the various configurations supported
-        x, y, u, v, c = _parse_args(*args, caller_name='barbs')
+        x, y, u, v, c = _parse_args(*args, caller_name='barbs()')
         self.x = x
         self.y = y
         xy = np.column_stack((x, y))
@@ -997,35 +991,35 @@ class Barbs(mcollections.PolyCollection):
 
     def _find_tails(self, mag, rounding=True, half=5, full=10, flag=50):
         """
-        Find how many of each of the tail pieces is necessary.
+        Find how many of each of the tail pieces is necessary.  Flag
+        specifies the increment for a flag, barb for a full barb, and half for
+        half a barb. Mag should be the magnitude of a vector (i.e., >= 0).
 
-        Parameters
-        ----------
-        mag : `~numpy.ndarray`
-            Vector magnitudes; must be non-negative (and an actual ndarray).
-        rounding : bool, default: True
-            Whether to round or to truncate to the nearest half-barb.
-        half, full, flag : float, defaults: 5, 10, 50
-            Increments for a half-barb, a barb, and a flag.
+        This returns a tuple of:
 
-        Returns
-        -------
-        n_flags, n_barbs : int array
-            For each entry in *mag*, the number of flags and barbs.
-        half_flag : bool array
-            For each entry in *mag*, whether a half-barb is needed.
-        empty_flag : bool array
-            For each entry in *mag*, whether nothing is drawn.
+            (*number of flags*, *number of barbs*, *half_flag*, *empty_flag*)
+
+        The bool *half_flag* indicates whether half of a barb is needed,
+        since there should only ever be one half on a given
+        barb. *empty_flag* flag is an array of flags to easily tell if
+        a barb is empty (too low to plot any barbs/flags.
         """
+
         # If rounding, round to the nearest multiple of half, the smallest
         # increment
         if rounding:
-            mag = half * np.around(mag / half)
-        n_flags, mag = divmod(mag, flag)
-        n_barb, mag = divmod(mag, full)
+            mag = half * (mag / half + 0.5).astype(int)
+
+        num_flags = np.floor(mag / flag).astype(int)
+        mag = mag % flag
+
+        num_barb = np.floor(mag / full).astype(int)
+        mag = mag % full
+
         half_flag = mag >= half
-        empty_flag = ~(half_flag | (n_flags > 0) | (n_barb > 0))
-        return n_flags.astype(int), n_barb.astype(int), half_flag, empty_flag
+        empty_flag = ~(half_flag | (num_flags > 0) | (num_barb > 0))
+
+        return num_flags, num_barb, half_flag, empty_flag
 
     def _make_barbs(self, u, v, nflags, nbarbs, half_barb, empty_flag, length,
                     pivot, sizes, fill_empty, flip):
@@ -1197,8 +1191,9 @@ class Barbs(mcollections.PolyCollection):
             _check_consistent_shapes(x, y, u, v, flip)
 
         magnitude = np.hypot(u, v)
-        flags, barbs, halves, empty = self._find_tails(
-            magnitude, self.rounding, **self.barb_increments)
+        flags, barbs, halves, empty = self._find_tails(magnitude,
+                                                       self.rounding,
+                                                       **self.barb_increments)
 
         # Get the vertices for each of the barbs
 
@@ -1233,3 +1228,5 @@ class Barbs(mcollections.PolyCollection):
         xy = np.column_stack((x, y))
         super().set_offsets(xy)
         self.stale = True
+
+    barbs_doc = _barbs_doc

@@ -1,28 +1,35 @@
 from contextlib import nullcontext
 
-from .backend_cairo import FigureCanvasCairo
-from .backend_gtk4 import GLib, Graphene, FigureCanvasGTK4, _BackendGTK4
+from .. import _api
+from . import backend_cairo, backend_gtk4
+from .backend_gtk4 import Gtk, _BackendGTK4
 
 
-class FigureCanvasGTK4Cairo(FigureCanvasCairo, FigureCanvasGTK4):
-    def _set_device_pixel_ratio(self, ratio):
-        # Cairo in GTK4 always uses logical pixels, so we don't need to do anything for
-        # changes to the device pixel ratio.
-        return False
+@_api.deprecated("3.6")
+class RendererGTK4Cairo(backend_cairo.RendererCairo):
+    def set_context(self, ctx):
+        self.gc.ctx = backend_cairo._to_context(ctx)
 
-    def on_snapshot_event(self, snapshot):
-        if self._idle_draw_id:
-            GLib.source_remove(self._idle_draw_id)
-            self._idle_draw_id = 0
-            self.draw()
 
+class FigureCanvasGTK4Cairo(backend_gtk4.FigureCanvasGTK4,
+                            backend_cairo.FigureCanvasCairo):
+    _context_is_scaled = True
+
+    def on_draw_event(self, widget, ctx):
         with (self.toolbar._wait_cursor_for_draw_cm() if self.toolbar
               else nullcontext()):
-            allocation = self.get_allocation()
-            bounds = Graphene.Rect().init(allocation.x, allocation.y,
-                                          allocation.width, allocation.height)
-            ctx = snapshot.append_cairo(bounds)
             self._renderer.set_context(ctx)
+            scale = self.device_pixel_ratio
+            # Scale physical drawing to logical size.
+            ctx.scale(1 / scale, 1 / scale)
+            allocation = self.get_allocation()
+            Gtk.render_background(
+                self.get_style_context(), ctx,
+                allocation.x, allocation.y,
+                allocation.width, allocation.height)
+            self._renderer.set_width_height(
+                allocation.width * scale, allocation.height * scale)
+            self._renderer.dpi = self.figure.dpi
             self.figure.draw(self._renderer)
 
 

@@ -23,6 +23,7 @@ NumPy arrays.
 import functools
 import hashlib
 import logging
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -30,7 +31,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 import matplotlib as mpl
-from matplotlib import cbook, dviread
+from matplotlib import _api, cbook, dviread, rcParams
 
 _log = logging.getLogger(__name__)
 
@@ -56,174 +57,145 @@ class TexManager:
     """
     Convert strings to dvi files using TeX, caching the results to a directory.
 
-    The cache directory is called ``tex.cache`` and is located in the directory
-    returned by `.get_cachedir`.
-
     Repeated calls to this constructor always return the same instance.
     """
 
-    _cache_dir = Path(mpl.get_cachedir(), 'tex.cache')
+    texcache = os.path.join(mpl.get_cachedir(), 'tex.cache')
+
     _grey_arrayd = {}
-
+    _font_family = 'serif'
     _font_families = ('serif', 'sans-serif', 'cursive', 'monospace')
-    # Check for the cm-super package (which registers unicode computer modern
-    # support just by being installed) without actually loading any package
-    # (because we already load the incompatible fix-cm).
-    _check_cmsuper_installed = (
-        r'\IfFileExists{type1ec.sty}{}{\PackageError{matplotlib-support}{'
-        r'Missing cm-super package, required by Matplotlib}{}}'
-    )
-    _font_preambles = {
-        'new century schoolbook': r'\renewcommand{\rmdefault}{pnc}',
-        'bookman': r'\renewcommand{\rmdefault}{pbk}',
-        'times': r'\usepackage{mathptmx}',
-        'palatino': r'\usepackage{mathpazo}',
-        'zapf chancery': r'\usepackage{chancery}',
-        'cursive': r'\usepackage{chancery}',
-        'charter': r'\usepackage{charter}',
-        'serif': '',
-        'sans-serif': '',
-        'helvetica': r'\usepackage{helvet}',
-        'avant garde': r'\usepackage{avant}',
-        'courier': r'\usepackage{courier}',
-        'monospace': _check_cmsuper_installed,
-        'computer modern roman': _check_cmsuper_installed,
-        'computer modern sans serif': _check_cmsuper_installed,
-        'computer modern typewriter': _check_cmsuper_installed,
-    }
+    _font_info = {
+        'new century schoolbook': ('pnc', r'\renewcommand{\rmdefault}{pnc}'),
+        'bookman': ('pbk', r'\renewcommand{\rmdefault}{pbk}'),
+        'times': ('ptm', r'\usepackage{mathptmx}'),
+        'palatino': ('ppl', r'\usepackage{mathpazo}'),
+        'zapf chancery': ('pzc', r'\usepackage{chancery}'),
+        'cursive': ('pzc', r'\usepackage{chancery}'),
+        'charter': ('pch', r'\usepackage{charter}'),
+        'serif': ('cmr', ''),
+        'sans-serif': ('cmss', ''),
+        'helvetica': ('phv', r'\usepackage{helvet}'),
+        'avant garde': ('pag', r'\usepackage{avant}'),
+        'courier': ('pcr', r'\usepackage{courier}'),
+        # Loading the type1ec package ensures that cm-super is installed, which
+        # is necessary for Unicode computer modern.  (It also allows the use of
+        # computer modern at arbitrary sizes, but that's just a side effect.)
+        'monospace': ('cmtt', r'\usepackage{type1ec}'),
+        'computer modern roman': ('cmr', r'\usepackage{type1ec}'),
+        'computer modern sans serif': ('cmss', r'\usepackage{type1ec}'),
+        'computer modern typewriter': ('cmtt', r'\usepackage{type1ec}')}
     _font_types = {
-        'new century schoolbook': 'serif',
-        'bookman': 'serif',
-        'times': 'serif',
-        'palatino': 'serif',
-        'zapf chancery': 'cursive',
-        'charter': 'serif',
-        'helvetica': 'sans-serif',
-        'avant garde': 'sans-serif',
-        'courier': 'monospace',
-        'computer modern roman': 'serif',
+        'new century schoolbook': 'serif', 'bookman': 'serif',
+        'times': 'serif', 'palatino': 'serif', 'charter': 'serif',
+        'computer modern roman': 'serif', 'zapf chancery': 'cursive',
+        'helvetica': 'sans-serif', 'avant garde': 'sans-serif',
         'computer modern sans serif': 'sans-serif',
-        'computer modern typewriter': 'monospace',
-    }
+        'courier': 'monospace', 'computer modern typewriter': 'monospace'}
 
-    @functools.lru_cache  # Always return the same instance.
+    grey_arrayd = _api.deprecate_privatize_attribute("3.5")
+    font_family = _api.deprecate_privatize_attribute("3.5")
+    font_families = _api.deprecate_privatize_attribute("3.5")
+    font_info = _api.deprecate_privatize_attribute("3.5")
+
+    @functools.lru_cache()  # Always return the same instance.
     def __new__(cls):
-        cls._cache_dir.mkdir(parents=True, exist_ok=True)
+        Path(cls.texcache).mkdir(parents=True, exist_ok=True)
         return object.__new__(cls)
 
-    @classmethod
-    def _get_font_family_and_reduced(cls):
-        """Return the font family name and whether the font is reduced."""
-        ff = mpl.rcParams['font.family']
+    def get_font_config(self):
+        ff = rcParams['font.family']
         ff_val = ff[0].lower() if len(ff) == 1 else None
-        if len(ff) == 1 and ff_val in cls._font_families:
-            return ff_val, False
-        elif len(ff) == 1 and ff_val in cls._font_preambles:
-            return cls._font_types[ff_val], True
+        reduced_notation = False
+        if len(ff) == 1 and ff_val in self._font_families:
+            self._font_family = ff_val
+        elif len(ff) == 1 and ff_val in self._font_info:
+            reduced_notation = True
+            self._font_family = self._font_types[ff_val]
         else:
             _log.info('font.family must be one of (%s) when text.usetex is '
                       'True. serif will be used by default.',
-                      ', '.join(cls._font_families))
-            return 'serif', False
+                      ', '.join(self._font_families))
+            self._font_family = 'serif'
 
-    @classmethod
-    def _get_font_preamble_and_command(cls):
-        requested_family, is_reduced_font = cls._get_font_family_and_reduced()
-
-        preambles = {}
-        for font_family in cls._font_families:
-            if is_reduced_font and font_family == requested_family:
-                preambles[font_family] = cls._font_preambles[
-                    mpl.rcParams['font.family'][0].lower()]
+        fontconfig = [self._font_family]
+        fonts = {}
+        for font_family in self._font_families:
+            if reduced_notation and self._font_family == font_family:
+                fonts[font_family] = self._font_info[ff_val]
             else:
-                rcfonts = mpl.rcParams[f"font.{font_family}"]
-                for i, font in enumerate(map(str.lower, rcfonts)):
-                    if font in cls._font_preambles:
-                        preambles[font_family] = cls._font_preambles[font]
+                for font in rcParams['font.' + font_family]:
+                    if font.lower() in self._font_info:
+                        fonts[font_family] = self._font_info[font.lower()]
                         _log.debug(
-                            'family: %s, package: %s, font: %s, skipped: %s',
-                            font_family, cls._font_preambles[font], rcfonts[i],
-                            ', '.join(rcfonts[:i]),
-                        )
+                            'family: %s, font: %s, info: %s',
+                            font_family, font, self._font_info[font.lower()])
                         break
+                    else:
+                        _log.debug('%s font is not compatible with usetex.',
+                                   font)
                 else:
                     _log.info('No LaTeX-compatible font found for the %s font'
                               'family in rcParams. Using default.',
                               font_family)
-                    preambles[font_family] = cls._font_preambles[font_family]
+                    fonts[font_family] = self._font_info[font_family]
+            fontconfig.append(fonts[font_family][0])
+        # Add a hash of the latex preamble to fontconfig so that the
+        # correct png is selected for strings rendered with same font and dpi
+        # even if the latex preamble changes within the session
+        preamble_bytes = self.get_custom_preamble().encode('utf-8')
+        fontconfig.append(hashlib.md5(preamble_bytes).hexdigest())
 
         # The following packages and commands need to be included in the latex
         # file's preamble:
-        cmd = {preambles[family]
+        cmd = {fonts[family][1]
                for family in ['serif', 'sans-serif', 'monospace']}
-        if requested_family == 'cursive':
-            cmd.add(preambles['cursive'])
+        if self._font_family == 'cursive':
+            cmd.add(fonts['cursive'][1])
         cmd.add(r'\usepackage{type1cm}')
-        preamble = '\n'.join(sorted(cmd))
-        fontcmd = (r'\sffamily' if requested_family == 'sans-serif' else
-                   r'\ttfamily' if requested_family == 'monospace' else
-                   r'\rmfamily')
-        return preamble, fontcmd
+        self._font_preamble = '\n'.join(sorted(cmd))
 
-    @classmethod
-    def _get_base_path(cls, tex, fontsize, dpi=None):
-        """
-        Return a file path based on a hash of the string, fontsize, and dpi.
-        """
-        src = cls._get_tex_source(tex, fontsize) + str(dpi)
-        filehash = hashlib.sha256(
-            src.encode('utf-8'),
-            usedforsecurity=False
-        ).hexdigest()
-        filepath = cls._cache_dir
+        return ''.join(fontconfig)
 
-        num_letters, num_levels = 2, 2
-        for i in range(0, num_letters*num_levels, num_letters):
-            filepath = filepath / filehash[i:i+2]
-
-        filepath.mkdir(parents=True, exist_ok=True)
-        return filepath / filehash
-
-    @classmethod
-    def get_basefile(cls, tex, fontsize, dpi=None):  # Kept for backcompat.
+    def get_basefile(self, tex, fontsize, dpi=None):
         """
         Return a filename based on a hash of the string, fontsize, and dpi.
         """
-        return str(cls._get_base_path(tex, fontsize, dpi))
+        src = self._get_tex_source(tex, fontsize) + str(dpi)
+        return os.path.join(
+            self.texcache, hashlib.md5(src.encode('utf-8')).hexdigest())
 
-    @classmethod
-    def get_font_preamble(cls):
+    def get_font_preamble(self):
         """
         Return a string containing font configuration for the tex preamble.
         """
-        font_preamble, command = cls._get_font_preamble_and_command()
-        return font_preamble
+        return self._font_preamble
 
-    @classmethod
-    def get_custom_preamble(cls):
+    def get_custom_preamble(self):
         """Return a string containing user additions to the tex preamble."""
-        return mpl.rcParams['text.latex.preamble']
+        return rcParams['text.latex.preamble']
 
-    @classmethod
-    def _get_tex_source(cls, tex, fontsize):
+    def _get_tex_source(self, tex, fontsize):
         """Return the complete TeX source for processing a TeX string."""
-        font_preamble, fontcmd = cls._get_font_preamble_and_command()
+        self.get_font_config()  # Updates self._font_preamble.
         baselineskip = 1.25 * fontsize
+        fontcmd = (r'\sffamily' if self._font_family == 'sans-serif' else
+                   r'\ttfamily' if self._font_family == 'monospace' else
+                   r'\rmfamily')
         return "\n".join([
-            r"\RequirePackage{fix-cm}",
             r"\documentclass{article}",
             r"% Pass-through \mathdefault, which is used in non-usetex mode",
             r"% to use the default text font but was historically suppressed",
             r"% in usetex mode.",
             r"\newcommand{\mathdefault}[1]{#1}",
-            font_preamble,
+            self._font_preamble,
             r"\usepackage[utf8]{inputenc}",
             r"\DeclareUnicodeCharacter{2212}{\ensuremath{-}}",
             r"% geometry is loaded before the custom preamble as ",
             r"% convert_psfrags relies on a custom preamble to change the ",
             r"% geometry.",
             r"\usepackage[papersize=72in, margin=1in]{geometry}",
-            cls.get_custom_preamble(),
+            self.get_custom_preamble(),
             r"% Use `underscore` package to take care of underscores in text.",
             r"% The [strings] option allows to use underscores in file names.",
             _usepackage_if_not_loaded("underscore", option="strings"),
@@ -234,120 +206,112 @@ class TexManager:
             r"\begin{document}",
             r"% The empty hbox ensures that a page is printed even for empty",
             r"% inputs, except when using psfrag which gets confused by it.",
+            r"% matplotlibbaselinemarker is used by dviread to detect the",
+            r"% last line's baseline.",
             rf"\fontsize{{{fontsize}}}{{{baselineskip}}}%",
             r"\ifdefined\psfrag\else\hbox{}\fi%",
-            rf"{{{fontcmd} {tex}}}%",
+            rf"{{\obeylines{fontcmd} {tex}}}%",
+            r"\special{matplotlibbaselinemarker}%",
             r"\end{document}",
         ])
 
-    @classmethod
-    def make_tex(cls, tex, fontsize):
+    def make_tex(self, tex, fontsize):
         """
         Generate a tex file to render the tex string at a specific font size.
 
         Return the file name.
         """
-        texpath = cls._get_base_path(tex, fontsize).with_suffix(".tex")
-        texpath.write_text(cls._get_tex_source(tex, fontsize), encoding='utf-8')
-        return str(texpath)
+        texfile = self.get_basefile(tex, fontsize) + ".tex"
+        Path(texfile).write_text(self._get_tex_source(tex, fontsize))
+        return texfile
 
-    @classmethod
-    def _run_checked_subprocess(cls, command, tex, *, cwd=None):
+    def _run_checked_subprocess(self, command, tex, *, cwd=None):
         _log.debug(cbook._pformat_subprocess(command))
         try:
             report = subprocess.check_output(
-                command, cwd=cwd if cwd is not None else cls._cache_dir,
+                command, cwd=cwd if cwd is not None else self.texcache,
                 stderr=subprocess.STDOUT)
+        except FileNotFoundError as exc:
+            raise RuntimeError(
+                'Failed to process string with tex because {} could not be '
+                'found'.format(command[0])) from exc
         except subprocess.CalledProcessError as exc:
             raise RuntimeError(
                 '{prog} was not able to process the following string:\n'
                 '{tex!r}\n\n'
-                'Here is the full command invocation and its output:\n\n'
-                '{format_command}\n\n'
+                'Here is the full report generated by {prog}:\n'
                 '{exc}\n\n'.format(
                     prog=command[0],
-                    format_command=cbook._pformat_subprocess(command),
                     tex=tex.encode('unicode_escape'),
-                    exc=exc.output.decode('utf-8', 'backslashreplace'))
-                ) from None
-        except (FileNotFoundError, OSError) as exc:
-            raise RuntimeError(
-                f'Failed to process string with tex because {command[0]} '
-                'could not be found') from exc
+                    exc=exc.output.decode('utf-8'))) from exc
         _log.debug(report)
         return report
 
-    @classmethod
-    def make_dvi(cls, tex, fontsize):
+    def make_dvi(self, tex, fontsize):
         """
         Generate a dvi file containing latex's layout of tex string.
 
         Return the file name.
         """
-        dvipath = cls._get_base_path(tex, fontsize).with_suffix(".dvi")
-        if not dvipath.exists():
-            # Generate the tex and dvi in a temporary directory to avoid race
+        basefile = self.get_basefile(tex, fontsize)
+        dvifile = '%s.dvi' % basefile
+        if not os.path.exists(dvifile):
+            texfile = Path(self.make_tex(tex, fontsize))
+            # Generate the dvi in a temporary directory to avoid race
             # conditions e.g. if multiple processes try to process the same tex
             # string at the same time.  Having tmpdir be a subdirectory of the
             # final output dir ensures that they are on the same filesystem,
             # and thus replace() works atomically.  It also allows referring to
             # the texfile with a relative path (for pathological MPLCONFIGDIRs,
             # the absolute path may contain characters (e.g. ~) that TeX does
-            # not support; n.b. relative paths cannot traverse parents, or it
-            # will be blocked when `openin_any = p` in texmf.cnf).
-            with TemporaryDirectory(dir=dvipath.parent) as tmpdir:
-                Path(tmpdir, "file.tex").write_text(
-                    cls._get_tex_source(tex, fontsize), encoding='utf-8')
-                cls._run_checked_subprocess(
-                    ["latex", "-interaction=nonstopmode", "-halt-on-error",
-                     "-no-shell-escape", "file.tex"], tex, cwd=tmpdir)
-                Path(tmpdir, "file.dvi").replace(dvipath)
-                # Also move the tex source to the main cache directory, but
-                # only for backcompat.
-                Path(tmpdir, "file.tex").replace(dvipath.with_suffix(".tex"))
-        return str(dvipath)
+            # not support.)
+            with TemporaryDirectory(dir=Path(dvifile).parent) as tmpdir:
+                self._run_checked_subprocess(
+                    ["latex", "-interaction=nonstopmode", "--halt-on-error",
+                     f"../{texfile.name}"], tex, cwd=tmpdir)
+                (Path(tmpdir) / Path(dvifile).name).replace(dvifile)
+        return dvifile
 
-    @classmethod
-    def make_png(cls, tex, fontsize, dpi):
+    def make_png(self, tex, fontsize, dpi):
         """
         Generate a png file containing latex's rendering of tex string.
 
         Return the file name.
         """
-        pngpath = cls._get_base_path(tex, fontsize, dpi).with_suffix(".png")
-        if not pngpath.exists():
-            dvipath = cls.make_dvi(tex, fontsize)
-            with TemporaryDirectory(dir=pngpath.parent) as tmpdir:
-                cmd = ["dvipng", "-bg", "Transparent", "-D", str(dpi),
-                       "-T", "tight", "-o", "file.png", dvipath]
-                # When testing, disable FreeType rendering for reproducibility;
-                # but dvipng 1.16 has a bug (fixed in f3ff241) that breaks
-                # --freetype0 mode, so for it we keep FreeType enabled; the
-                # image will be slightly off.
-                if (getattr(mpl, "_called_from_pytest", False) and
-                        mpl._get_executable_info("dvipng").raw_version != "1.16"):
-                    cmd.insert(1, "--freetype0")
-                cls._run_checked_subprocess(cmd, tex, cwd=tmpdir)
-                Path(tmpdir, "file.png").replace(pngpath)
-        return str(pngpath)
+        basefile = self.get_basefile(tex, fontsize, dpi)
+        pngfile = '%s.png' % basefile
+        # see get_rgba for a discussion of the background
+        if not os.path.exists(pngfile):
+            dvifile = self.make_dvi(tex, fontsize)
+            cmd = ["dvipng", "-bg", "Transparent", "-D", str(dpi),
+                   "-T", "tight", "-o", pngfile, dvifile]
+            # When testing, disable FreeType rendering for reproducibility; but
+            # dvipng 1.16 has a bug (fixed in f3ff241) that breaks --freetype0
+            # mode, so for it we keep FreeType enabled; the image will be
+            # slightly off.
+            if (getattr(mpl, "_called_from_pytest", False) and
+                    mpl._get_executable_info("dvipng").raw_version != "1.16"):
+                cmd.insert(1, "--freetype0")
+            self._run_checked_subprocess(cmd, tex)
+        return pngfile
 
-    @classmethod
-    def get_grey(cls, tex, fontsize=None, dpi=None):
+    def get_grey(self, tex, fontsize=None, dpi=None):
         """Return the alpha channel."""
-        fontsize = mpl._val_or_rc(fontsize, 'font.size')
-        dpi = mpl._val_or_rc(dpi, 'savefig.dpi')
-        key = cls._get_tex_source(tex, fontsize), dpi
-        alpha = cls._grey_arrayd.get(key)
+        if not fontsize:
+            fontsize = rcParams['font.size']
+        if not dpi:
+            dpi = rcParams['savefig.dpi']
+        key = tex, self.get_font_config(), fontsize, dpi
+        alpha = self._grey_arrayd.get(key)
         if alpha is None:
-            pngfile = cls.make_png(tex, fontsize, dpi)
-            rgba = mpl.image.imread(pngfile)
-            cls._grey_arrayd[key] = alpha = rgba[:, :, -1]
+            pngfile = self.make_png(tex, fontsize, dpi)
+            rgba = mpl.image.imread(os.path.join(self.texcache, pngfile))
+            self._grey_arrayd[key] = alpha = rgba[:, :, -1]
         return alpha
 
-    @classmethod
-    def get_rgba(cls, tex, fontsize=None, dpi=None, rgb=(0, 0, 0)):
+    def get_rgba(self, tex, fontsize=None, dpi=None, rgb=(0, 0, 0)):
         r"""
-        Return latex's rendering of the tex string as an RGBA array.
+        Return latex's rendering of the tex string as an rgba array.
 
         Examples
         --------
@@ -355,20 +319,19 @@ class TexManager:
         >>> s = r"\TeX\ is $\displaystyle\sum_n\frac{-e^{i\pi}}{2^n}$!"
         >>> Z = texmanager.get_rgba(s, fontsize=12, dpi=80, rgb=(1, 0, 0))
         """
-        alpha = cls.get_grey(tex, fontsize, dpi)
+        alpha = self.get_grey(tex, fontsize, dpi)
         rgba = np.empty((*alpha.shape, 4))
         rgba[..., :3] = mpl.colors.to_rgb(rgb)
         rgba[..., -1] = alpha
         return rgba
 
-    @classmethod
-    def get_text_width_height_descent(cls, tex, fontsize, renderer=None):
+    def get_text_width_height_descent(self, tex, fontsize, renderer=None):
         """Return width, height and descent of the text."""
         if tex.strip() == '':
             return 0, 0, 0
-        dvipath = cls.make_dvi(tex, fontsize)
+        dvifile = self.make_dvi(tex, fontsize)
         dpi_fraction = renderer.points_to_pixels(1.) if renderer else 1
-        with dviread.Dvi(dvipath, 72 * dpi_fraction) as dvi:
+        with dviread.Dvi(dvifile, 72 * dpi_fraction) as dvi:
             page, = dvi
         # A total height (including the descent) needs to be returned.
         return page.width, page.height + page.descent, page.descent

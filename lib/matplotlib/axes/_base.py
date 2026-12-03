@@ -1,12 +1,12 @@
-from collections.abc import Iterable
+from collections import OrderedDict
+from collections.abc import MutableSequence
 from contextlib import ExitStack
 import functools
 import inspect
+import itertools
 import logging
 from numbers import Real
 from operator import attrgetter
-import re
-import textwrap
 import types
 
 import numpy as np
@@ -19,7 +19,6 @@ from matplotlib.cbook import _OrderedSet, _check_1d, index_of
 import matplotlib.collections as mcoll
 import matplotlib.colors as mcolors
 import matplotlib.font_manager as font_manager
-from matplotlib.gridspec import SubplotSpec
 import matplotlib.image as mimage
 import matplotlib.lines as mlines
 import matplotlib.patches as mpatches
@@ -47,7 +46,7 @@ class _axis_method_wrapper:
 
     The docstring of ``get_foo`` is built by replacing "this Axis" by "the
     {attr_name}" (i.e., "the xaxis", "the yaxis") in the wrapped method's
-    dedented docstring; additional replacements can be given in *doc_sub*.
+    dedented docstring; additional replacements can by given in *doc_sub*.
     """
 
     def __init__(self, attr_name, method_name, *, doc_sub=None):
@@ -116,10 +115,10 @@ class _TransformedBoundsLocator:
         # time as transSubfigure may otherwise change after this is evaluated.
         return mtransforms.TransformedBbox(
             mtransforms.Bbox.from_bounds(*self._bounds),
-            self._transform - ax.get_figure(root=False).transSubfigure)
+            self._transform - ax.figure.transSubfigure)
 
 
-def _process_plot_format(fmt, *, ambiguous_fmt_datakey=False):
+def _process_plot_format(fmt):
     """
     Convert a MATLAB style color/line style format string to a (*linestyle*,
     *marker*, *color*) tuple.
@@ -145,52 +144,59 @@ def _process_plot_format(fmt, *, ambiguous_fmt_datakey=False):
     marker = None
     color = None
 
-    # First check whether fmt is just a colorspec, but specifically exclude the
-    # grayscale string "1" (not "1.0"), which is interpreted as the tri_down
-    # marker "1".  The grayscale string "0" could be unambiguously understood
-    # as a color (black) but also excluded for consistency.
-    if fmt not in ["0", "1"]:
-        try:
-            color = mcolors.to_rgba(fmt)
-            return linestyle, marker, color
-        except ValueError:
-            pass
+    # Is fmt just a colorspec?
+    try:
+        color = mcolors.to_rgba(fmt)
 
-    errfmt = ("{!r} is neither a data key nor a valid format string ({})"
-              if ambiguous_fmt_datakey else
-              "{!r} is not a valid format string ({})")
+        # We need to differentiate grayscale '1.0' from tri_down marker '1'
+        try:
+            fmtint = str(int(fmt))
+        except ValueError:
+            return linestyle, marker, color  # Yes
+        else:
+            if fmt != fmtint:
+                # user definitely doesn't want tri_down marker
+                return linestyle, marker, color  # Yes
+            else:
+                # ignore converted color
+                color = None
+    except ValueError:
+        pass  # No, not just a color.
 
     i = 0
     while i < len(fmt):
         c = fmt[i]
         if fmt[i:i+2] in mlines.lineStyles:  # First, the two-char styles.
             if linestyle is not None:
-                raise ValueError(errfmt.format(fmt, "two linestyle symbols"))
+                raise ValueError(
+                    'Illegal format string "%s"; two linestyle symbols' % fmt)
             linestyle = fmt[i:i+2]
             i += 2
         elif c in mlines.lineStyles:
             if linestyle is not None:
-                raise ValueError(errfmt.format(fmt, "two linestyle symbols"))
+                raise ValueError(
+                    'Illegal format string "%s"; two linestyle symbols' % fmt)
             linestyle = c
             i += 1
         elif c in mlines.lineMarkers:
             if marker is not None:
-                raise ValueError(errfmt.format(fmt, "two marker symbols"))
+                raise ValueError(
+                    'Illegal format string "%s"; two marker symbols' % fmt)
             marker = c
             i += 1
         elif c in mcolors.get_named_colors_mapping():
             if color is not None:
-                raise ValueError(errfmt.format(fmt, "two color symbols"))
+                raise ValueError(
+                    'Illegal format string "%s"; two color symbols' % fmt)
             color = c
             i += 1
-        elif c == "C":
-            cn_color = re.match(r"C\d+", fmt[i:])
-            if not cn_color:
-                raise ValueError(errfmt.format(fmt, "'C' must be followed by a number"))
-            color = mcolors.to_rgba(cn_color[0])
-            i += len(cn_color[0])
+        elif c == 'C' and i < len(fmt) - 1:
+            color_cycle_number = int(fmt[i + 1])
+            color = mcolors.to_rgba("C{}".format(color_cycle_number))
+            i += 2
         else:
-            raise ValueError(errfmt.format(fmt, f"unrecognized character {c!r}"))
+            raise ValueError(
+                f'Unrecognized character {c} in format string {fmt!r}')
 
     if linestyle is None and marker is None:
         linestyle = mpl.rcParams['lines.linestyle']
@@ -200,42 +206,6 @@ def _process_plot_format(fmt, *, ambiguous_fmt_datakey=False):
         marker = 'None'
 
     return linestyle, marker, color
-
-
-class _PropCycle:
-    """
-    A class that holds the property cycle information.
-
-    It expands the iterator-based Cycler into an explicit indexed list to support
-    conditional advancing.
-    """
-    def __init__(self, cycler):
-        self._idx = 0
-        self._cycler_items = [*cycler]
-
-    def get_next_color(self):
-        """Return the next color in the cycle."""
-        entry = self._cycler_items[self._idx]
-        if "color" in entry:
-            self._idx = (self._idx + 1) % len(self._cycler_items)  # Advance cycler.
-            return entry["color"]
-        else:
-            return "k"
-
-    def getdefaults(self, kw, ignore=frozenset()):
-        """
-        If some keys in the property cycle (excluding those in the set
-        *ignore*) are absent or set to None in the dict *kw*, return a copy
-        of the next entry in the property cycle, excluding keys in *ignore*.
-        Otherwise, don't advance the property cycle, and return an empty dict.
-        """
-        defaults = self._cycler_items[self._idx]
-        if any(kw.get(k, None) is None for k in {*defaults} - ignore):
-            self._idx = (self._idx + 1) % len(self._cycler_items)  # Advance cycler.
-            # Return a new dict to avoid exposing _cycler_items entries to mutation.
-            return {k: v for k, v in defaults.items() if k not in ignore}
-        else:
-            return {}
 
 
 class _process_plot_var_args:
@@ -249,21 +219,32 @@ class _process_plot_var_args:
 
     an arbitrary number of *x*, *y*, *fmt* are allowed
     """
+    def __init__(self, axes, command='plot'):
+        self.axes = axes
+        self.command = command
+        self.set_prop_cycle(None)
 
-    def __init__(self, output='Line2D'):
-        _api.check_in_list(['Line2D', 'Polygon', 'coordinates'], output=output)
-        self.output = output
+    def __getstate__(self):
+        # note: it is not possible to pickle a generator (and thus a cycler).
+        return {'axes': self.axes, 'command': self.command}
+
+    def __setstate__(self, state):
+        self.__dict__ = state.copy()
         self.set_prop_cycle(None)
 
     def set_prop_cycle(self, cycler):
-        self._prop_cycle = _PropCycle(mpl._val_or_rc(cycler, 'axes.prop_cycle'))
+        if cycler is None:
+            cycler = mpl.rcParams['axes.prop_cycle']
+        self.prop_cycler = itertools.cycle(cycler)
+        self._prop_keys = cycler.keys  # This should make a copy
 
-    def __call__(self, axes, *args, data=None, return_kwargs=False, **kwargs):
-        axes._process_unit_info(kwargs=kwargs)
+    def __call__(self, *args, data=None, **kwargs):
+        self.axes._process_unit_info(kwargs=kwargs)
 
         for pos_only in "xy":
             if pos_only in kwargs:
-                raise _api.kwarg_error(inspect.stack()[1].function, pos_only)
+                raise TypeError("{} got an unexpected keyword argument {!r}"
+                                .format(self.command, pos_only))
 
         if not args:
             return
@@ -312,7 +293,6 @@ class _process_plot_var_args:
                 kwargs["label"] = mpl._label_from_arg(
                     replaced[label_namer_idx], args[label_namer_idx])
             args = replaced
-        ambiguous_fmt_datakey = data is not None and len(args) == 2
 
         if len(args) >= 4 and not cbook.is_scalar_or_string(
                 kwargs.get("label")):
@@ -328,17 +308,33 @@ class _process_plot_var_args:
             if args and isinstance(args[0], str):
                 this += args[0],
                 args = args[1:]
-            yield from self._plot_args(
-                axes, this, kwargs, ambiguous_fmt_datakey=ambiguous_fmt_datakey,
-                return_kwargs=return_kwargs
-            )
+            yield from self._plot_args(this, kwargs)
 
     def get_next_color(self):
         """Return the next color in the cycle."""
-        return self._prop_cycle.get_next_color()
+        if 'color' not in self._prop_keys:
+            return 'k'
+        return next(self.prop_cycler)['color']
 
-    @staticmethod
-    def _setdefaults(defaults, kw):
+    def _getdefaults(self, ignore, kw):
+        """
+        If some keys in the property cycle (excluding those in the set
+        *ignore*) are absent or set to None in the dict *kw*, return a copy
+        of the next entry in the property cycle, excluding keys in *ignore*.
+        Otherwise, don't advance the property cycle, and return an empty dict.
+        """
+        prop_keys = self._prop_keys - ignore
+        if any(kw.get(k, None) is None for k in prop_keys):
+            # Need to copy this dictionary or else the next time around
+            # in the cycle, the dictionary could be missing entries.
+            default_dict = next(self.prop_cycler).copy()
+            for p in ignore:
+                default_dict.pop(p, None)
+        else:
+            default_dict = {}
+        return default_dict
+
+    def _setdefaults(self, defaults, kw):
         """
         Add to the dict *kw* the entries in the dict *default* that are absent
         or set to None in *kw*.
@@ -347,21 +343,17 @@ class _process_plot_var_args:
             if kw.get(k, None) is None:
                 kw[k] = defaults[k]
 
-    def _make_line(self, axes, x, y, kw, kwargs):
+    def _makeline(self, x, y, kw, kwargs):
         kw = {**kw, **kwargs}  # Don't modify the original kw.
-        self._setdefaults(self._prop_cycle.getdefaults(kw), kw)
+        default_dict = self._getdefaults(set(), kw)
+        self._setdefaults(default_dict, kw)
         seg = mlines.Line2D(x, y, **kw)
         return seg, kw
 
-    def _make_coordinates(self, axes, x, y, kw, kwargs):
-        kw = {**kw, **kwargs}  # Don't modify the original kw.
-        self._setdefaults(self._prop_cycle.getdefaults(kw), kw)
-        return (x, y), kw
-
-    def _make_polygon(self, axes, x, y, kw, kwargs):
+    def _makefill(self, x, y, kw, kwargs):
         # Polygon doesn't directly support unitized inputs.
-        x = axes.convert_xunits(x)
-        y = axes.convert_yunits(y)
+        x = self.axes.convert_xunits(x)
+        y = self.axes.convert_yunits(y)
 
         kw = kw.copy()  # Don't modify the original kw.
         kwargs = kwargs.copy()
@@ -374,16 +366,18 @@ class _process_plot_var_args:
         # *user* explicitly specifies a marker which should be an error.
         # We also want to prevent advancing the cycler if there are no
         # defaults needed after ignoring the given properties.
-        ignores = ({'marker', 'markersize', 'markeredgecolor',
-                    'markerfacecolor', 'markeredgewidth'}
-                   # Also ignore anything provided by *kwargs*.
-                   | {k for k, v in kwargs.items() if v is not None})
+        ignores = {'marker', 'markersize', 'markeredgecolor',
+                   'markerfacecolor', 'markeredgewidth'}
+        # Also ignore anything provided by *kwargs*.
+        for k, v in kwargs.items():
+            if v is not None:
+                ignores.add(k)
 
         # Only using the first dictionary to use as basis
         # for getting defaults for back-compat reasons.
         # Doing it with both seems to mess things up in
         # various places (probably due to logic bugs elsewhere).
-        default_dict = self._prop_cycle.getdefaults(kw, ignores)
+        default_dict = self._getdefaults(ignores, kw)
         self._setdefaults(default_dict, kw)
 
         # Looks like we don't want "color" to be interpreted to
@@ -408,8 +402,7 @@ class _process_plot_var_args:
         seg.set(**kwargs)
         return seg, kwargs
 
-    def _plot_args(self, axes, tup, kwargs, *,
-                   return_kwargs=False, ambiguous_fmt_datakey=False):
+    def _plot_args(self, tup, kwargs, return_kwargs=False):
         """
         Process the arguments of ``plot([x], y, [fmt], **kwargs)`` calls.
 
@@ -436,12 +429,8 @@ class _process_plot_var_args:
             The keyword arguments passed to ``plot()``.
 
         return_kwargs : bool
-            Whether to also return the effective keyword arguments after label
+            If true, return the effective keyword arguments after label
             unpacking as well.
-
-        ambiguous_fmt_datakey : bool
-            Whether the format string in *tup* could also have been a
-            misspelled data key.
 
         Returns
         -------
@@ -456,8 +445,7 @@ class _process_plot_var_args:
         if len(tup) > 1 and isinstance(tup[-1], str):
             # xy is tup with fmt stripped (could still be (y,) only)
             *xy, fmt = tup
-            linestyle, marker, color = _process_plot_format(
-                fmt, ambiguous_fmt_datakey=ambiguous_fmt_datakey)
+            linestyle, marker, color = _process_plot_format(fmt)
         elif len(tup) == 3:
             raise ValueError('third arg must be a format string')
         else:
@@ -500,10 +488,10 @@ class _process_plot_var_args:
         else:
             x, y = index_of(xy[-1])
 
-        if axes.xaxis is not None:
-            axes.xaxis.update_units(x)
-        if axes.yaxis is not None:
-            axes.yaxis.update_units(y)
+        if self.axes.xaxis is not None:
+            self.axes.xaxis.update_units(x)
+        if self.axes.yaxis is not None:
+            self.axes.yaxis.update_units(y)
 
         if x.shape[0] != y.shape[0]:
             raise ValueError(f"x and y must have same first dimension, but "
@@ -516,15 +504,11 @@ class _process_plot_var_args:
         if y.ndim == 1:
             y = y[:, np.newaxis]
 
-        if self.output == 'Line2D':
-            make_artist = self._make_line
-        elif self.output == 'Polygon':
-            kw['closed'] = kwargs.get('closed', True)
-            make_artist = self._make_polygon
-        elif self.output == 'coordinates':
-            make_artist = self._make_coordinates
+        if self.command == 'plot':
+            make_artist = self._makeline
         else:
-            _api.check_in_list(['Line2D', 'Polygon', 'coordinates'], output=self.output)
+            kw['closed'] = kwargs.get('closed', True)
+            make_artist = self._makefill
 
         ncx, ncy = x.shape[1], y.shape[1]
         if ncx > 1 and ncy > 1 and ncx != ncy:
@@ -534,17 +518,16 @@ class _process_plot_var_args:
 
         label = kwargs.get('label')
         n_datasets = max(ncx, ncy)
-
-        if cbook.is_scalar_or_string(label):
-            labels = [label] * n_datasets
-        elif len(label) == n_datasets:
+        if n_datasets > 1 and not cbook.is_scalar_or_string(label):
+            if len(label) != n_datasets:
+                raise ValueError(f"label must be scalar or have the same "
+                                 f"length as the input data, but found "
+                                 f"{len(label)} for {n_datasets} datasets.")
             labels = label
         else:
-            raise ValueError(
-                f"label must be scalar or have the same length as the input "
-                f"data, but found {len(label)} for {n_datasets} datasets.")
+            labels = [label] * n_datasets
 
-        result = (make_artist(axes, x[:, j % ncx], y[:, j % ncy], kw,
+        result = (make_artist(x[:, j % ncx], y[:, j % ncy], kw,
                               {**kwargs, 'label': label})
                   for j, label in enumerate(labels))
 
@@ -569,69 +552,18 @@ class _AxesBase(martist.Artist):
     _shared_axes = {name: cbook.Grouper() for name in _axis_names}
     _twinned_axes = cbook.Grouper()
 
-    _subclass_uses_cla = False
-
-    dataLim: mtransforms.Bbox
-    """The bounding `.Bbox` enclosing all data displayed in the Axes."""
-
-    spines: mspines.Spines
-    """
-    The `.Spines` container for the Axes' spines, i.e. the lines denoting the
-    data area boundaries.
-    """
-
-    transData: mtransforms.Transform
-    """
-    The transformation from data coordinates to display coordinates.
-    See  :ref:`transforms_tutorial`.
-    """
-
-    transAxes: mtransforms.Transform
-    """
-    The transformation from axes coordinates to display coordinates.
-    See  :ref:`transforms_tutorial`.
-    """
-
-    xaxis: maxis.XAxis
-    """
-    The `.XAxis` instance.
-
-    Common axis-related configuration can be achieved through high-level wrapper
-    methods on Axes; e.g. `ax.set_xticks <.Axes.set_xticks>` is a shortcut for
-    `ax.xaxis.set_ticks <.Axis.set_ticks>`. The *xaxis* attribute gives direct
-    direct access to the underlying `~.axis.Axis` if you need more control.
-
-    See also
-
-    - :ref:`Axis wrapper methods on Axes <axes-api-axis>`
-    - :doc:`Axis API </api/axis_api>`
-    """
-
-    yaxis: maxis.YAxis
-    """
-    The `.YAxis` instance.
-
-    Common axis-related configuration can be achieved through high-level wrapper
-    methods on Axes; e.g. `ax.set_yticks <.Axes.set_yticks>` is a shortcut for
-    `ax.yaxis.set_ticks <.Axis.set_ticks>`. The *yaxis* attribute gives direct
-    access to the underlying `~.axis.Axis` if you need more control.
-
-    See also
-
-    - :ref:`Axis wrapper methods on Axes <axes-api-axis>`
-    - :doc:`Axis API </api/axis_api>`
-    """
+    @property
+    def _axis_map(self):
+        """A mapping of axis names, e.g. 'x', to `Axis` instances."""
+        return {name: getattr(self, f"{name}axis")
+                for name in self._axis_names}
 
     def __str__(self):
         return "{0}({1[0]:g},{1[1]:g};{1[2]:g}x{1[3]:g})".format(
             type(self).__name__, self._position.bounds)
 
-    def set_zorder(self, level):
-        super().set_zorder(level)
-        self._update_twinned_axes_patch_visibility()
-
-    def __init__(self, fig,
-                 *args,
+    @_api.make_keyword_only("3.4", "facecolor")
+    def __init__(self, fig, rect,
                  facecolor=None,  # defaults to rc axes.facecolor
                  frameon=True,
                  sharex=None,  # use Axes instance's xaxis info
@@ -640,7 +572,6 @@ class _AxesBase(martist.Artist):
                  xscale=None,
                  yscale=None,
                  box_aspect=None,
-                 forward_navigation_events="auto",
                  **kwargs
                  ):
         """
@@ -651,23 +582,13 @@ class _AxesBase(martist.Artist):
         fig : `~matplotlib.figure.Figure`
             The Axes is built in the `.Figure` *fig*.
 
-        *args
-            ``*args`` can be a single ``(left, bottom, width, height)``
-            rectangle or a single `.Bbox`.  This specifies the rectangle (in
-            figure coordinates) where the Axes is positioned.
+        rect : [left, bottom, width, height]
+            The Axes is built in the rectangle *rect*. *rect* is in
+            `.Figure` coordinates.
 
-            ``*args`` can also consist of three numbers or a single three-digit
-            number; in the latter case, the digits are considered as
-            independent numbers.  The numbers are interpreted as ``(nrows,
-            ncols, index)``: ``(nrows, ncols)`` specifies the size of an array
-            of subplots, and ``index`` is the 1-based index of the subplot
-            being created.  Finally, ``*args`` can also directly be a
-            `.SubplotSpec` instance.
-
-        sharex, sharey : `~matplotlib.axes.Axes`, optional
-            The x- or y-`~.matplotlib.axis` is shared with the x- or y-axis in
-            the input `~.axes.Axes`.  Note that it is not possible to unshare
-            axes.
+        sharex, sharey : `~.axes.Axes`, optional
+            The x or y `~.matplotlib.axis` is shared with the x or
+            y axis in the input `~.axes.Axes`.
 
         frameon : bool, default: True
             Whether the Axes frame is visible.
@@ -675,11 +596,6 @@ class _AxesBase(martist.Artist):
         box_aspect : float, optional
             Set a fixed aspect for the Axes box, i.e. the ratio of height to
             width. See `~.axes.Axes.set_box_aspect` for details.
-
-        forward_navigation_events : bool or "auto", default: "auto"
-            Control whether pan/zoom events are passed through to Axes below
-            this one. "auto" is *True* for axes with an invisible patch and
-            *False* otherwise.
 
         **kwargs
             Other optional keyword arguments:
@@ -693,21 +609,10 @@ class _AxesBase(martist.Artist):
         """
 
         super().__init__()
-        if "rect" in kwargs:
-            if args:
-                raise TypeError(
-                    "'rect' cannot be used together with positional arguments")
-            rect = kwargs.pop("rect")
-            _api.check_isinstance((mtransforms.Bbox, Iterable), rect=rect)
-            args = (rect,)
-        subplotspec = None
-        if len(args) == 1 and isinstance(args[0], mtransforms.Bbox):
-            self._position = args[0].frozen()
-        elif len(args) == 1 and np.iterable(args[0]):
-            self._position = mtransforms.Bbox.from_bounds(*args[0])
+        if isinstance(rect, mtransforms.Bbox):
+            self._position = rect
         else:
-            self._position = self._originalPosition = mtransforms.Bbox.unit()
-            subplotspec = SubplotSpec._from_subplot_args(fig, args)
+            self._position = mtransforms.Bbox.from_bounds(*rect)
         if self._position.width < 0 or self._position.height < 0:
             raise ValueError('Width and height specified must be non-negative')
         self._originalPosition = self._position.frozen()
@@ -715,47 +620,35 @@ class _AxesBase(martist.Artist):
         self._aspect = 'auto'
         self._adjustable = 'box'
         self._anchor = 'C'
-        self._stale_viewlims = dict.fromkeys(self._axis_names, False)
-        self._forward_navigation_events = forward_navigation_events
+        self._stale_viewlims = {name: False for name in self._axis_names}
         self._sharex = sharex
         self._sharey = sharey
         self.set_label(label)
         self.set_figure(fig)
-        # The subplotspec needs to be set after the figure (so that
-        # figure-level subplotpars are taken into account), but the figure
-        # needs to be set after self._position is initialized.
-        if subplotspec:
-            self.set_subplotspec(subplotspec)
-        else:
-            self._subplotspec = None
         self.set_box_aspect(box_aspect)
         self._axes_locator = None  # Optionally set via update(kwargs).
-
-        self._children = []
-
         # placeholder for any colorbars added that use this Axes.
         # (see colorbar.py):
         self._colorbars = []
         self.spines = mspines.Spines.from_dict(self._gen_axes_spines())
 
-        self.xaxis = None  # will be populated in _init_axis()
-        self.yaxis = None  # will be populated in _init_axis()
-        self._init_axis()  # this call may differ for non-sep axes, e.g., polar
-        self._axis_map = {
-            name: getattr(self, f"{name}axis") for name in self._axis_names
-        }  # A mapping of axis names, e.g. 'x', to `Axis` instances.
-        self._facecolor = mpl._val_or_rc(facecolor, 'axes.facecolor')
+        # this call may differ for non-sep axes, e.g., polar
+        self._init_axis()
+        if facecolor is None:
+            facecolor = mpl.rcParams['axes.facecolor']
+        self._facecolor = facecolor
         self._frameon = frameon
         self.set_axisbelow(mpl.rcParams['axes.axisbelow'])
 
         self._rasterization_zorder = None
-        self.clear()
+        self.cla()
 
         # funcs used to format x and y - fall back on major formatters
         self.fmt_xdata = None
         self.fmt_ydata = None
 
         self.set_navigate(True)
+        self.set_navigate_mode(None)
 
         if xscale:
             self.set_xscale(xscale)
@@ -799,20 +692,6 @@ class _AxesBase(martist.Artist):
                         rcParams['ytick.major.right']),
             which='major')
 
-    def __init_subclass__(cls, **kwargs):
-        parent_uses_cla = super(cls, cls)._subclass_uses_cla
-        if 'cla' in cls.__dict__:
-            _api.warn_deprecated(
-                '3.6',
-                pending=True,
-                message=f'Overriding `Axes.cla` in {cls.__qualname__} is '
-                'pending deprecation in %(since)s and will be fully '
-                'deprecated in favor of `Axes.clear` in the future. '
-                'Please report '
-                f'this to the {cls.__module__!r} author.')
-        cls._subclass_uses_cla = 'cla' in cls.__dict__ or parent_uses_cla
-        super().__init_subclass__(**kwargs)
-
     def __getstate__(self):
         state = super().__getstate__()
         # Prune the sharing & twinning info to only contain the current group.
@@ -838,37 +717,28 @@ class _AxesBase(martist.Artist):
         fields = []
         if self.get_label():
             fields += [f"label={self.get_label()!r}"]
-        if hasattr(self, "get_title"):
-            titles = {}
-            for k in ["left", "center", "right"]:
+        titles = []
+        for k in ["left", "center", "right"]:
+            if hasattr(self, 'get_title'):
                 title = self.get_title(loc=k)
                 if title:
-                    titles[k] = title
-            if titles:
-                fields += [f"title={titles}"]
-        for name, axis in self._axis_map.items():
-            if axis.label and axis.label.get_text():
-                fields += [f"{name}label={axis.label.get_text()!r}"]
-        return f"<{self.__class__.__name__}: " + ", ".join(fields) + ">"
+                    titles.append(f"{k!r}:{title!r}")
+        if titles:
+            fields += ["title={" + ",".join(titles) + "}"]
+        if self.get_xlabel():
+            fields += [f"xlabel={self.get_xlabel()!r}"]
+        if self.get_ylabel():
+            fields += [f"ylabel={self.get_ylabel()!r}"]
+        return f"<{self.__class__.__name__}:" + ", ".join(fields) + ">"
 
-    def get_subplotspec(self):
-        """Return the `.SubplotSpec` associated with the subplot, or None."""
-        return self._subplotspec
-
-    def set_subplotspec(self, subplotspec):
-        """Set the `.SubplotSpec`. associated with the subplot."""
-        self._subplotspec = subplotspec
-        self._set_position(subplotspec.get_position(self.get_figure(root=False)))
-
-    def get_gridspec(self):
-        """Return the `.GridSpec` associated with the subplot, or None."""
-        return self._subplotspec.get_gridspec() if self._subplotspec else None
-
-    def get_window_extent(self, renderer=None):
+    @_api.delete_parameter("3.6", "args")
+    @_api.delete_parameter("3.6", "kwargs")
+    def get_window_extent(self, renderer=None, *args, **kwargs):
         """
-        Return the Axes bounding box in display space.
+        Return the Axes bounding box in display space; *args* and *kwargs*
+        are empty.
 
-        This bounding box does not include the spines, ticks, ticklabels,
+        This bounding box does not include the spines, ticks, ticklables,
         or other labels.  For a bounding box including these elements use
         `~matplotlib.axes.Axes.get_tightbbox`.
 
@@ -882,12 +752,13 @@ class _AxesBase(martist.Artist):
 
     def _init_axis(self):
         # This is moved out of __init__ because non-separable axes don't use it
-        self.xaxis = maxis.XAxis(self, clear=False)
+        self.xaxis = maxis.XAxis(self)
         self.spines.bottom.register_axis(self.xaxis)
         self.spines.top.register_axis(self.xaxis)
-        self.yaxis = maxis.YAxis(self, clear=False)
+        self.yaxis = maxis.YAxis(self)
         self.spines.left.register_axis(self.yaxis)
         self.spines.right.register_axis(self.yaxis)
+        self._update_transScale()
 
     def set_figure(self, fig):
         # docstring inherited
@@ -919,7 +790,6 @@ class _AxesBase(martist.Artist):
 
     @property
     def viewLim(self):
-        """The view limits as `.Bbox` in data coordinates."""
         self._unstale_viewLim()
         return self._viewLim
 
@@ -928,7 +798,7 @@ class _AxesBase(martist.Artist):
         Mark a single axis, or all of them, as stale wrt. autoscaling.
 
         No computation is performed until the next autoscaling; thus, separate
-        calls to control individual `Axis`s incur negligible performance cost.
+        calls to control individual axises incur negligible performance cost.
 
         Parameters
         ----------
@@ -936,7 +806,7 @@ class _AxesBase(martist.Artist):
             Either an element of ``self._axis_names``, or "all".
         tight : bool or None, default: None
         """
-        axis_names = _api.getitem_checked(
+        axis_names = _api.check_getitem(
             {**{k: [k] for k in self._axis_names}, "all": self._axis_names},
             axis=axis)
         for name in axis_names:
@@ -992,10 +862,6 @@ class _AxesBase(martist.Artist):
             `~matplotlib.axis.Axis` class, and is meant to be
             overridden by new kinds of projections that may need to
             place axis elements in different locations.
-
-        Parameters
-        ----------
-        which : {'grid', 'tick1', 'tick2'}
         """
         if which == 'grid':
             return self._xaxis_transform
@@ -1006,7 +872,7 @@ class _AxesBase(martist.Artist):
             # for cartesian projection, this is top spine
             return self.spines.top.get_spine_transform()
         else:
-            raise ValueError(f'unknown value for which: {which!r}')
+            raise ValueError('unknown value for which')
 
     def get_xaxis_text1_transform(self, pad_points):
         """
@@ -1030,9 +896,8 @@ class _AxesBase(martist.Artist):
         """
         labels_align = mpl.rcParams["xtick.alignment"]
         return (self.get_xaxis_transform(which='tick1') +
-                mtransforms.ScaledTranslation(
-                    0, -1 * pad_points / 72,
-                    self.get_figure(root=False).dpi_scale_trans),
+                mtransforms.ScaledTranslation(0, -1 * pad_points / 72,
+                                              self.figure.dpi_scale_trans),
                 "top", labels_align)
 
     def get_xaxis_text2_transform(self, pad_points):
@@ -1057,9 +922,8 @@ class _AxesBase(martist.Artist):
         """
         labels_align = mpl.rcParams["xtick.alignment"]
         return (self.get_xaxis_transform(which='tick2') +
-                mtransforms.ScaledTranslation(
-                    0, pad_points / 72,
-                    self.get_figure(root=False).dpi_scale_trans),
+                mtransforms.ScaledTranslation(0, pad_points / 72,
+                                              self.figure.dpi_scale_trans),
                 "bottom", labels_align)
 
     def get_yaxis_transform(self, which='grid'):
@@ -1074,10 +938,6 @@ class _AxesBase(martist.Artist):
             `~matplotlib.axis.Axis` class, and is meant to be
             overridden by new kinds of projections that may need to
             place axis elements in different locations.
-
-        Parameters
-        ----------
-        which : {'grid', 'tick1', 'tick2'}
         """
         if which == 'grid':
             return self._yaxis_transform
@@ -1088,7 +948,7 @@ class _AxesBase(martist.Artist):
             # for cartesian projection, this is top spine
             return self.spines.right.get_spine_transform()
         else:
-            raise ValueError(f'unknown value for which: {which!r}')
+            raise ValueError('unknown value for which')
 
     def get_yaxis_text1_transform(self, pad_points):
         """
@@ -1112,9 +972,8 @@ class _AxesBase(martist.Artist):
         """
         labels_align = mpl.rcParams["ytick.alignment"]
         return (self.get_yaxis_transform(which='tick1') +
-                mtransforms.ScaledTranslation(
-                    -1 * pad_points / 72, 0,
-                    self.get_figure(root=False).dpi_scale_trans),
+                mtransforms.ScaledTranslation(-1 * pad_points / 72, 0,
+                                              self.figure.dpi_scale_trans),
                 labels_align, "right")
 
     def get_yaxis_text2_transform(self, pad_points):
@@ -1122,7 +981,7 @@ class _AxesBase(martist.Artist):
         Returns
         -------
         transform : Transform
-            The transform used for drawing secondary y-axis labels, which will
+            The transform used for drawing secondart y-axis labels, which will
             add *pad_points* of padding (in points) between the axis and the
             label.  The x-direction is in axis coordinates and the y-direction
             is in data coordinates
@@ -1139,15 +998,21 @@ class _AxesBase(martist.Artist):
         """
         labels_align = mpl.rcParams["ytick.alignment"]
         return (self.get_yaxis_transform(which='tick2') +
-                mtransforms.ScaledTranslation(
-                    pad_points / 72, 0,
-                    self.get_figure(root=False).dpi_scale_trans),
+                mtransforms.ScaledTranslation(pad_points / 72, 0,
+                                              self.figure.dpi_scale_trans),
                 labels_align, "left")
 
     def _update_transScale(self):
         self.transScale.set(
             mtransforms.blended_transform_factory(
                 self.xaxis.get_transform(), self.yaxis.get_transform()))
+        for line in getattr(self, "_children", []):  # Not set during init.
+            if not isinstance(line, mlines.Line2D):
+                continue
+            try:
+                line._transformed_path.invalidate()
+            except AttributeError:
+                pass
 
     def get_position(self, original=False):
         """
@@ -1156,7 +1021,7 @@ class _AxesBase(martist.Artist):
         Parameters
         ----------
         original : bool
-            If ``True``, return the original position. Otherwise, return the
+            If ``True``, return the original position. Otherwise return the
             active position. For an explanation of the positions see
             `.set_position`.
 
@@ -1191,15 +1056,6 @@ class _AxesBase(martist.Artist):
         which : {'both', 'active', 'original'}, default: 'both'
             Determines which position variables to change.
 
-            .. note::
-                This parameter is considered internal. End users should not use it.
-
-                For native Matplotlib `.Axes`, the active position is
-                determined by a combination of the original position and the
-                aspect ratio.  Any active position set by the user will therefore be
-                overwritten by internal handling.  This option is retained as it may be
-                relevant for some third party `.Axes` subclasses.
-
         See Also
         --------
         matplotlib.transforms.Bbox.from_bounds
@@ -1230,9 +1086,8 @@ class _AxesBase(martist.Artist):
         """
         Reset the active position to the original position.
 
-        This undoes changes to the active position (as defined in
-        `.set_position`) which may have been performed to satisfy fixed-aspect
-        constraints.
+        This resets the possible position change due to aspect constraints.
+        For an explanation of the positions see `.set_position`.
         """
         for ax in self._twinned_axes.get_siblings(self):
             pos = ax.get_position(original=True)
@@ -1257,7 +1112,7 @@ class _AxesBase(martist.Artist):
 
     def _set_artist_props(self, a):
         """Set the boilerplate props for artists added to Axes."""
-        a.set_figure(self.get_figure(root=False))
+        a.set_figure(self.figure)
         if not a.is_transform_set():
             a.set_transform(self.transData)
 
@@ -1297,8 +1152,8 @@ class _AxesBase(martist.Artist):
         -----
         Intended to be overridden by new projection types.
         """
-        return {side: mspines.Spine.linear_spine(self, side)
-                for side in ['left', 'right', 'bottom', 'top']}
+        return OrderedDict((side, mspines.Spine.linear_spine(self, side))
+                           for side in ['left', 'right', 'bottom', 'top'])
 
     def sharex(self, other):
         """
@@ -1306,7 +1161,7 @@ class _AxesBase(martist.Artist):
 
         This is equivalent to passing ``sharex=other`` when constructing the
         Axes, and cannot be used if the x-axis is already being shared with
-        another Axes.  Note that it is not possible to unshare axes.
+        another Axes.
         """
         _api.check_isinstance(_AxesBase, other=other)
         if self._sharex is not None and other is not self._sharex:
@@ -1325,7 +1180,7 @@ class _AxesBase(martist.Artist):
 
         This is equivalent to passing ``sharey=other`` when constructing the
         Axes, and cannot be used if the y-axis is already being shared with
-        another Axes.  Note that it is not possible to unshare axes.
+        another Axes.
         """
         _api.check_isinstance(_AxesBase, other=other)
         if self._sharey is not None and other is not self._sharey:
@@ -1338,12 +1193,9 @@ class _AxesBase(martist.Artist):
         self.set_ylim(y0, y1, emit=False, auto=other.get_autoscaley_on())
         self.yaxis._scale = other.yaxis._scale
 
-    def __clear(self):
+    def cla(self):
         """Clear the Axes."""
-        # The actual implementation of clear() as long as clear() has to be
-        # an adapter delegating to the correct implementation.
-        # The implementation can move back into clear() when the
-        # deprecation on cla() subclassing expires.
+        # Note: this is called by Axes.__init__()
 
         # stash the current visibility state
         if hasattr(self, 'patch'):
@@ -1354,19 +1206,34 @@ class _AxesBase(martist.Artist):
         xaxis_visible = self.xaxis.get_visible()
         yaxis_visible = self.yaxis.get_visible()
 
-        for name, axis in self._axis_map.items():
-            axis.clear()  # Also resets the scale to linear.
-            # need to do any shared axis scales as well
-            for other in axis._get_shared_axes():
-                if other is self.axes:
-                    continue
-                other._axis_map[name]._set_scale("linear")
-        for spine in self.spines.values():
-            spine._clear()  # Use _clear to not clear Axis again
+        self.xaxis.clear()
+        self.yaxis.clear()
+
+        for name, spine in self.spines.items():
+            spine.clear()
 
         self.ignore_existing_data_limits = True
         self.callbacks = cbook.CallbackRegistry(
             signals=["xlim_changed", "ylim_changed", "zlim_changed"])
+
+        if self._sharex is not None:
+            self.sharex(self._sharex)
+        else:
+            self.xaxis._set_scale('linear')
+            try:
+                self.set_xlim(0, 1)
+            except TypeError:
+                pass
+            self.set_autoscalex_on(True)
+        if self._sharey is not None:
+            self.sharey(self._sharey)
+        else:
+            self.yaxis._set_scale('linear')
+            try:
+                self.set_ylim(0, 1)
+            except TypeError:
+                pass
+            self.set_autoscaley_on(True)
 
         # update the minor locator for x and y axis based on rcParams
         if mpl.rcParams['xtick.minor.visible']:
@@ -1378,19 +1245,13 @@ class _AxesBase(martist.Artist):
         self._ymargin = mpl.rcParams['axes.ymargin']
         self._tight = None
         self._use_sticky_edges = True
+        self._update_transScale()  # needed?
 
-        self._get_lines = _process_plot_var_args()
-        self._get_patches_for_fill = _process_plot_var_args('Polygon')
+        self._get_lines = _process_plot_var_args(self)
+        self._get_patches_for_fill = _process_plot_var_args(self, 'fill')
 
         self._gridOn = mpl.rcParams['axes.grid']
-        # Swap children to minimize time we spend in an invalid state
-        old_children, self._children = self._children, []
-        for chld in old_children:
-            chld._remove_method = None
-            chld._parent_figure = None
-            chld.axes = None
-        # Use list.clear to break the `artist._remove_method` reference cycle
-        old_children.clear()
+        self._children = []
         self._mouseover_set = _OrderedSet()
         self.child_axes = []
         self._current_image = None  # strictly for pyplot via _sci, _gci
@@ -1441,7 +1302,7 @@ class _AxesBase(martist.Artist):
         # the other artists.  We use the frame to draw the edges so we are
         # setting the edgecolor to None.
         self.patch = self._gen_axes_patch()
-        self.patch.set_figure(self.get_figure(root=False))
+        self.patch.set_figure(self.figure)
         self.patch.set_facecolor(self._facecolor)
         self.patch.set_edgecolor('none')
         self.patch.set_linewidth(0)
@@ -1452,11 +1313,8 @@ class _AxesBase(martist.Artist):
         self.xaxis.set_clip_path(self.patch)
         self.yaxis.set_clip_path(self.patch)
 
-        # Lazy tick lists no longer trigger spine transform setup as a
-        # side effect, so nudge each spine explicitly.
-        for spine in self.spines.values():
-            spine._ensure_transform_is_set()
-
+        self._shared_axes["x"].clean()
+        self._shared_axes["y"].clean()
         if self._sharex is not None:
             self.xaxis.set_visible(xaxis_visible)
             self.patch.set_visible(patch_visible)
@@ -1464,74 +1322,174 @@ class _AxesBase(martist.Artist):
             self.yaxis.set_visible(yaxis_visible)
             self.patch.set_visible(patch_visible)
 
-        # This comes last, as the call to _set_lim may trigger an autoscale (in
-        # case of shared axes), requiring children to be already set up.
-        for name, axis in self._axis_map.items():
-            share = getattr(self, f"_share{name}")
-            if share is not None:
-                getattr(self, f"share{name}")(share)
-            else:
-                # Although the scale was set to linear as part of clear,
-                # polar requires that _set_scale is called again
-                if self.name == "polar":
-                    axis._set_scale("linear")
-                axis._set_lim(0, 1, auto=True)
-        self._update_transScale()
-
         self.stale = True
 
-    def clear(self):
-        """Clear the Axes."""
-        # Act as an alias, or as the superclass implementation depending on the
-        # subclass implementation.
-        if self._subclass_uses_cla:
-            self.cla()
-        else:
-            self.__clear()
+    class ArtistList(MutableSequence):
+        """
+        A sublist of Axes children based on their type.
 
-    def cla(self):
-        """Clear the Axes."""
-        # Act as an alias, or as the superclass implementation depending on the
-        # subclass implementation.
-        if self._subclass_uses_cla:
-            self.__clear()
-        else:
-            self.clear()
+        The type-specific children sublists will become immutable in
+        Matplotlib 3.7. Then, these artist lists will likely be replaced by
+        tuples. Use as if this is a tuple already.
 
-    @_api.deprecated('3.12', alternative='matplotlib.artist.ArtistList')
-    @property
-    def ArtistList(self):
-        return martist.ArtistList
+        This class exists only for the transition period to warn on the
+        deprecated modification of artist lists.
+        """
+        def __init__(self, axes, prop_name, add_name,
+                     valid_types=None, invalid_types=None):
+            """
+            Parameters
+            ----------
+            axes : .axes.Axes
+                The Axes from which this sublist will pull the children
+                Artists.
+            prop_name : str
+                The property name used to access this sublist from the Axes;
+                used to generate deprecation warnings.
+            add_name : str
+                The method name used to add Artists of this sublist's type to
+                the Axes; used to generate deprecation warnings.
+            valid_types : list of type, optional
+                A list of types that determine which children will be returned
+                by this sublist. If specified, then the Artists in the sublist
+                must be instances of any of these types. If unspecified, then
+                any type of Artist is valid (unless limited by
+                *invalid_types*.)
+            invalid_types : tuple, optional
+                A list of types that determine which children will *not* be
+                returned by this sublist. If specified, then Artists in the
+                sublist will never be an instance of these types. Otherwise, no
+                types will be excluded.
+            """
+            self._axes = axes
+            self._prop_name = prop_name
+            self._add_name = add_name
+            self._type_check = lambda artist: (
+                (not valid_types or isinstance(artist, valid_types)) and
+                (not invalid_types or not isinstance(artist, invalid_types))
+            )
+
+        def __repr__(self):
+            return f'<Axes.ArtistList of {len(self)} {self._prop_name}>'
+
+        def __len__(self):
+            return sum(self._type_check(artist)
+                       for artist in self._axes._children)
+
+        def __iter__(self):
+            for artist in list(self._axes._children):
+                if self._type_check(artist):
+                    yield artist
+
+        def __getitem__(self, key):
+            return [artist
+                    for artist in self._axes._children
+                    if self._type_check(artist)][key]
+
+        def __add__(self, other):
+            if isinstance(other, (list, _AxesBase.ArtistList)):
+                return [*self, *other]
+            return NotImplemented
+
+        def __radd__(self, other):
+            if isinstance(other, list):
+                return other + list(self)
+            return NotImplemented
+
+        def insert(self, index, item):
+            _api.warn_deprecated(
+                '3.5',
+                name=f'modification of the Axes.{self._prop_name}',
+                obj_type='property',
+                alternative=f'Axes.{self._add_name}')
+            try:
+                index = self._axes._children.index(self[index])
+            except IndexError:
+                index = None
+            getattr(self._axes, self._add_name)(item)
+            if index is not None:
+                # Move new item to the specified index, if there's something to
+                # put it before.
+                self._axes._children[index:index] = self._axes._children[-1:]
+                del self._axes._children[-1]
+
+        def __setitem__(self, key, item):
+            _api.warn_deprecated(
+                '3.5',
+                name=f'modification of the Axes.{self._prop_name}',
+                obj_type='property',
+                alternative=f'Artist.remove() and Axes.f{self._add_name}')
+            del self[key]
+            if isinstance(key, slice):
+                key = key.start
+            if not np.iterable(item):
+                self.insert(key, item)
+                return
+
+            try:
+                index = self._axes._children.index(self[key])
+            except IndexError:
+                index = None
+            for i, artist in enumerate(item):
+                getattr(self._axes, self._add_name)(artist)
+            if index is not None:
+                # Move new items to the specified index, if there's something
+                # to put it before.
+                i = -(i + 1)
+                self._axes._children[index:index] = self._axes._children[i:]
+                del self._axes._children[i:]
+
+        def __delitem__(self, key):
+            _api.warn_deprecated(
+                '3.5',
+                name=f'modification of the Axes.{self._prop_name}',
+                obj_type='property',
+                alternative='Artist.remove()')
+            if isinstance(key, slice):
+                for artist in self[key]:
+                    artist.remove()
+            else:
+                self[key].remove()
 
     @property
     def artists(self):
-        return martist.ArtistList(self, 'artists', invalid_types=(
+        return self.ArtistList(self, 'artists', 'add_artist', invalid_types=(
             mcoll.Collection, mimage.AxesImage, mlines.Line2D, mpatches.Patch,
             mtable.Table, mtext.Text))
 
     @property
     def collections(self):
-        return martist.ArtistList(self, 'collections', valid_types=mcoll.Collection)
+        return self.ArtistList(self, 'collections', 'add_collection',
+                               valid_types=mcoll.Collection)
 
     @property
     def images(self):
-        return martist.ArtistList(self, 'images', valid_types=mimage.AxesImage)
+        return self.ArtistList(self, 'images', 'add_image',
+                               valid_types=mimage.AxesImage)
 
     @property
     def lines(self):
-        return martist.ArtistList(self, 'lines', valid_types=mlines.Line2D)
+        return self.ArtistList(self, 'lines', 'add_line',
+                               valid_types=mlines.Line2D)
 
     @property
     def patches(self):
-        return martist.ArtistList(self, 'patches', valid_types=mpatches.Patch)
+        return self.ArtistList(self, 'patches', 'add_patch',
+                               valid_types=mpatches.Patch)
 
     @property
     def tables(self):
-        return martist.ArtistList(self, 'tables', valid_types=mtable.Table)
+        return self.ArtistList(self, 'tables', 'add_table',
+                               valid_types=mtable.Table)
 
     @property
     def texts(self):
-        return martist.ArtistList(self, 'texts', valid_types=mtext.Text)
+        return self.ArtistList(self, 'texts', 'add_artist',
+                               valid_types=mtext.Text)
+
+    def clear(self):
+        """Clear the Axes."""
+        self.cla()
 
     def get_facecolor(self):
         """Get the facecolor of the Axes."""
@@ -1543,7 +1501,7 @@ class _AxesBase(martist.Artist):
 
         Parameters
         ----------
-        color : :mpltype:`color`
+        color : color
         """
         self._facecolor = color
         self.stale = True
@@ -1556,7 +1514,7 @@ class _AxesBase(martist.Artist):
         """
         self.titleOffsetTrans = mtransforms.ScaledTranslation(
                 0.0, title_offset_points / 72,
-                self.get_figure(root=False).dpi_scale_trans)
+                self.figure.dpi_scale_trans)
         for _title in (self.title, self._left_title, self._right_title):
             _title.set_transform(self.transAxes + self.titleOffsetTrans)
             _title.set_clip_box(None)
@@ -1572,7 +1530,7 @@ class _AxesBase(martist.Artist):
         Call signatures::
 
           set_prop_cycle(cycler)
-          set_prop_cycle(label=values, label2=values2, ...)
+          set_prop_cycle(label=values[, label2=values2[, ...]])
           set_prop_cycle(label, values)
 
         Form 1 sets given `~cycler.Cycler` object.
@@ -1582,7 +1540,7 @@ class _AxesBase(martist.Artist):
         Axes. If multiple properties are given, their value lists must have
         the same length. This is just a shortcut for explicitly creating a
         cycler and passing it to the function, i.e. it's short for
-        ``set_prop_cycle(cycler(label=values, label2=values2, ...))``.
+        ``set_prop_cycle(cycler(label=values label2=values2, ...))``.
 
         Form 3 creates a `~cycler.Cycler` for a single property and set it
         as the property cycle of the Axes. This form exists for compatibility
@@ -1591,11 +1549,9 @@ class _AxesBase(martist.Artist):
 
         Parameters
         ----------
-        cycler : `~cycler.Cycler` or ``None``
+        cycler : Cycler
             Set the given Cycler. *None* resets to the cycle defined by the
             current style.
-
-            .. ACCEPTS: `~cycler.Cycler`
 
         label : str
             The property key. Must be a valid `.Artist` property.
@@ -1639,7 +1595,7 @@ class _AxesBase(martist.Artist):
 
     def get_aspect(self):
         """
-        Return the aspect ratio of the Axes scaling.
+        Return the aspect ratio of the axes scaling.
 
         This is either "auto" or a float giving the ratio of y/x-scale.
         """
@@ -1647,7 +1603,7 @@ class _AxesBase(martist.Artist):
 
     def set_aspect(self, aspect, adjustable=None, anchor=None, share=False):
         """
-        Set the aspect ratio of the Axes scaling, i.e. y/x-scale.
+        Set the aspect ratio of the axes scaling, i.e. y/x-scale.
 
         Parameters
         ----------
@@ -1668,7 +1624,7 @@ class _AxesBase(martist.Artist):
 
         anchor : None or str or (float, float), optional
             If not ``None``, this defines where the Axes will be drawn if there
-            is extra space due to aspect constraints. The most common way
+            is extra space due to aspect constraints. The most common way to
             to specify the anchor are abbreviations of cardinal directions:
 
             =====   =====================
@@ -1686,28 +1642,17 @@ class _AxesBase(martist.Artist):
         share : bool, default: False
             If ``True``, apply the settings to all shared Axes.
 
-        Notes
-        -----
-        The aspect will require an update of the Axes position or limits (which
-        one depends on *adjustable*). This update is applied lazily, the latest
-        when the figure is drawn. Use `.apply_aspect` to force an update.
-
         See Also
         --------
         matplotlib.axes.Axes.set_adjustable
             Set how the Axes adjusts to achieve the required aspect ratio.
         matplotlib.axes.Axes.set_anchor
             Set the position in case of extra space.
-        matplotlib.axes.Axes.apply_aspect
-            Force the update required to meet the aspect ratio to happen
-            immediately.
         """
         if cbook._str_equal(aspect, 'equal'):
             aspect = 1
         if not cbook._str_equal(aspect, 'auto'):
             aspect = float(aspect)  # raise ValueError if necessary
-            if aspect <= 0 or not np.isfinite(aspect):
-                raise ValueError("aspect must be finite and positive ")
 
         if share:
             axes = {sibling for name in self._axis_names
@@ -1731,8 +1676,6 @@ class _AxesBase(martist.Artist):
         Return whether the Axes will adjust its physical dimension ('box') or
         its data limits ('datalim') to achieve the desired aspect ratio.
 
-        Newly created Axes default to 'box'.
-
         See Also
         --------
         matplotlib.axes.Axes.set_adjustable
@@ -1750,16 +1693,13 @@ class _AxesBase(martist.Artist):
         ----------
         adjustable : {'box', 'datalim'}
             If 'box', change the physical dimensions of the Axes.
-            If 'datalim', change the ``x`` or ``y`` data limits. This
-            may ignore explicitly defined axis limits.
+            If 'datalim', change the ``x`` or ``y`` data limits.
 
         share : bool, default: False
             If ``True``, apply the settings to all shared Axes.
 
         See Also
         --------
-        matplotlib.axes.Axes.get_adjustable
-            Return the current value of *adjustable*.
         matplotlib.axes.Axes.set_aspect
             For a description of aspect handling.
 
@@ -1791,7 +1731,7 @@ class _AxesBase(martist.Artist):
                              "Axes which override 'get_data_ratio'")
         for ax in axs:
             ax._adjustable = adjustable
-            ax.stale = True
+        self.stale = True
 
     def get_box_aspect(self):
         """
@@ -1874,15 +1814,17 @@ class _AxesBase(martist.Artist):
             Either an (*x*, *y*) pair of relative coordinates (0 is left or
             bottom, 1 is right or top), 'C' (center), or a cardinal direction
             ('SW', southwest, is bottom left, etc.).  str inputs are shorthands
-            for (*x*, *y*) coordinates, as shown in the following diagram::
+            for (*x*, *y*) coordinates, as shown in the following table::
 
-               ┌─────────────────┬─────────────────┬─────────────────┐
-               │ 'NW' (0.0, 1.0) │ 'N' (0.5, 1.0)  │ 'NE' (1.0, 1.0) │
-               ├─────────────────┼─────────────────┼─────────────────┤
-               │ 'W'  (0.0, 0.5) │ 'C' (0.5, 0.5)  │ 'E'  (1.0, 0.5) │
-               ├─────────────────┼─────────────────┼─────────────────┤
-               │ 'SW' (0.0, 0.0) │ 'S' (0.5, 0.0)  │ 'SE' (1.0, 0.0) │
-               └─────────────────┴─────────────────┴─────────────────┘
+            .. code-block:: none
+
+               +-----------------+-----------------+-----------------+
+               | 'NW' (0.0, 1.0) | 'N' (0.5, 1.0)  | 'NE' (1.0, 1.0) |
+               +-----------------+-----------------+-----------------+
+               | 'W'  (0.0, 0.5) | 'C' (0.5, 0.5)  | 'E'  (1.0, 0.5) |
+               +-----------------+-----------------+-----------------+
+               | 'SW' (0.0, 0.0) | 'S' (0.5, 0.0)  | 'SE' (1.0, 0.0) |
+               +-----------------+-----------------+-----------------+
 
         share : bool, default: False
             If ``True``, apply the settings to all shared Axes.
@@ -1927,27 +1869,11 @@ class _AxesBase(martist.Artist):
         Axes box (position) or the view limits. In the former case,
         `~matplotlib.axes.Axes.get_anchor` will affect the position.
 
-        Parameters
-        ----------
-        position : None or .Bbox
-
-            .. note::
-                This parameter exists for historic reasons and is considered
-                internal. End users should not use it.
-
-            If not ``None``, this defines the position of the
-            Axes within the figure as a Bbox. See `~.Axes.get_position`
-            for further details.
-
         Notes
         -----
         This is called automatically when each Axes is drawn.  You may need
         to call it yourself if you need to update the Axes position and/or
         view limits before the Figure is drawn.
-
-        An alternative with a broader scope is `.Figure.draw_without_rendering`,
-        which updates all stale components of a figure, not only the positioning /
-        view limits of a single Axes.
 
         See Also
         --------
@@ -1957,24 +1883,6 @@ class _AxesBase(martist.Artist):
             Set how the Axes adjusts to achieve the required aspect ratio.
         matplotlib.axes.Axes.set_anchor
             Set the position in case of extra space.
-        matplotlib.figure.Figure.draw_without_rendering
-            Update all stale components of a figure.
-
-        Examples
-        --------
-        A typical usage example would be the following. `~.Axes.imshow` sets the
-        aspect to 1, but adapting the Axes position and extent to reflect this is
-        deferred until rendering for performance reasons. If you want to know the
-        Axes size before, you need to call `.apply_aspect` to get the correct
-        values.
-
-        >>> fig, ax = plt.subplots()
-        >>> ax.imshow(np.zeros((3, 3)))
-        >>> ax.bbox.width, ax.bbox.height
-        (496.0, 369.59999999999997)
-        >>> ax.apply_aspect()
-        >>> ax.bbox.width, ax.bbox.height
-        (369.59999999999997, 369.59999999999997)
         """
         if position is None:
             position = self.get_position(original=True)
@@ -1985,7 +1893,7 @@ class _AxesBase(martist.Artist):
             self._set_position(position, which='active')
             return
 
-        trans = self.get_figure(root=False).transSubfigure
+        trans = self.get_figure().transSubfigure
         bb = mtransforms.Bbox.unit().transformed(trans)
         # this is the physical aspect of the panel (or figure):
         fig_aspect = bb.height / bb.width
@@ -2070,20 +1978,14 @@ class _AxesBase(martist.Artist):
             yc = 0.5 * (ymin + ymax)
             y0 = yc - Ysize / 2.0
             y1 = yc + Ysize / 2.0
-            if not self.get_autoscaley_on():
-                _log.warning("Ignoring fixed y limits to fulfill fixed data aspect "
-                             "with adjustable data limits.")
             self.set_ybound(y_trf.inverted().transform([y0, y1]))
         else:
             xc = 0.5 * (xmin + xmax)
             x0 = xc - Xsize / 2.0
             x1 = xc + Xsize / 2.0
-            if not self.get_autoscalex_on():
-                _log.warning("Ignoring fixed x limits to fulfill fixed data aspect "
-                             "with adjustable data limits.")
             self.set_xbound(x_trf.inverted().transform([x0, x1]))
 
-    def axis(self, arg=None, /, *, emit=True, **kwargs):
+    def axis(self, *args, emit=True, **kwargs):
         """
         Convenience method to get or set some axis properties.
 
@@ -2105,30 +2007,26 @@ class _AxesBase(martist.Artist):
             If a bool, turns axis lines and labels on or off. If a string,
             possible values are:
 
-            ================ ===========================================================
-            Value            Description
-            ================ ===========================================================
-            'off' or `False` Hide all axis decorations, i.e. axis labels, spines,
-                             tick marks, tick labels, and grid lines.
-                             This is the same as `~.Axes.set_axis_off()`.
-            'on' or `True`   Do not hide all axis decorations, i.e. axis labels, spines,
-                             tick marks, tick labels, and grid lines.
-                             This is the same as `~.Axes.set_axis_on()`.
-            'equal'          Set equal scaling (i.e., make circles circular) by
-                             changing the axis limits. This is the same as
-                             ``ax.set_aspect('equal', adjustable='datalim')``.
-                             Explicit data limits may not be respected in this case.
-            'scaled'         Set equal scaling (i.e., make circles circular) by
-                             changing dimensions of the plot box. This is the same as
-                             ``ax.set_aspect('equal', adjustable='box', anchor='C')``.
-                             Additionally, further autoscaling will be disabled.
-            'tight'          Set limits just large enough to show all data, then
-                             disable further autoscaling.
-            'auto'           Automatic scaling (fill plot box with data).
-            'image'          'scaled' with axis limits equal to data limits.
-            'square'         Square plot; similar to 'scaled', but initially forcing
-                             ``xmax-xmin == ymax-ymin``.
-            ================ ===========================================================
+            ======== ==========================================================
+            Value    Description
+            ======== ==========================================================
+            'on'     Turn on axis lines and labels. Same as ``True``.
+            'off'    Turn off axis lines and labels. Same as ``False``.
+            'equal'  Set equal scaling (i.e., make circles circular) by
+                     changing axis limits. This is the same as
+                     ``ax.set_aspect('equal', adjustable='datalim')``.
+                     Explicit data limits may not be respected in this case.
+            'scaled' Set equal scaling (i.e., make circles circular) by
+                     changing dimensions of the plot box. This is the same as
+                     ``ax.set_aspect('equal', adjustable='box', anchor='C')``.
+                     Additionally, further autoscaling will be disabled.
+            'tight'  Set limits just large enough to show all data, then
+                     disable further autoscaling.
+            'auto'   Automatic scaling (fill plot box with data).
+            'image'  'scaled' with axis limits equal to data limits.
+            'square' Square plot; similar to 'scaled', but initially forcing
+                     ``xmax-xmin == ymax-ymin``.
+            ======== ==========================================================
 
         emit : bool, default: True
             Whether observers are notified of the axis limit change.
@@ -2144,82 +2042,76 @@ class _AxesBase(martist.Artist):
         --------
         matplotlib.axes.Axes.set_xlim
         matplotlib.axes.Axes.set_ylim
-
-        Notes
-        -----
-        For 3D Axes, this method additionally takes *zmin*, *zmax* as
-        parameters and likewise returns them.
         """
-        if isinstance(arg, (str, bool)):
-            if arg is True:
-                arg = 'on'
-            if arg is False:
-                arg = 'off'
-            arg = arg.lower()
-            if arg == 'on':
+        if len(args) > 1:
+            raise TypeError("axis() takes 0 or 1 positional arguments but "
+                            f"{len(args)} were given")
+        elif len(args) == 1 and isinstance(args[0], (str, bool)):
+            s = args[0]
+            if s is True:
+                s = 'on'
+            if s is False:
+                s = 'off'
+            s = s.lower()
+            if s == 'on':
                 self.set_axis_on()
-            elif arg == 'off':
+            elif s == 'off':
                 self.set_axis_off()
-            elif arg in [
-                    'equal', 'tight', 'scaled', 'auto', 'image', 'square']:
+            elif s in ('equal', 'tight', 'scaled', 'auto', 'image', 'square'):
                 self.set_autoscale_on(True)
                 self.set_aspect('auto')
                 self.autoscale_view(tight=False)
-                if arg == 'equal':
+                if s == 'equal':
                     self.set_aspect('equal', adjustable='datalim')
-                elif arg == 'scaled':
+                elif s == 'scaled':
                     self.set_aspect('equal', adjustable='box', anchor='C')
                     self.set_autoscale_on(False)  # Req. by Mark Bakker
-                elif arg == 'tight':
+                elif s == 'tight':
                     self.autoscale_view(tight=True)
                     self.set_autoscale_on(False)
-                elif arg == 'image':
+                elif s == 'image':
                     self.autoscale_view(tight=True)
                     self.set_autoscale_on(False)
                     self.set_aspect('equal', adjustable='box', anchor='C')
-                elif arg == 'square':
+                elif s == 'square':
                     self.set_aspect('equal', adjustable='box', anchor='C')
                     self.set_autoscale_on(False)
                     xlim = self.get_xlim()
                     ylim = self.get_ylim()
                     edge_size = max(np.diff(xlim), np.diff(ylim))[0]
-                    self.set_xlim(xlim[0], xlim[0] + edge_size,
+                    self.set_xlim([xlim[0], xlim[0] + edge_size],
                                   emit=emit, auto=False)
-                    self.set_ylim(ylim[0], ylim[0] + edge_size,
+                    self.set_ylim([ylim[0], ylim[0] + edge_size],
                                   emit=emit, auto=False)
             else:
-                raise ValueError(f"Unrecognized string {arg!r} to axis; "
-                                 "try 'on' or 'off'")
+                raise ValueError('Unrecognized string %s to axis; '
+                                 'try on or off' % s)
         else:
-            if arg is not None:
-                if len(arg) != 2*len(self._axis_names):
-                    raise TypeError(
-                        "The first argument to axis() must be an iterable of the form "
-                        "[{}]".format(", ".join(
-                            f"{name}min, {name}max" for name in self._axis_names)))
-                limits = {
-                    name: arg[2*i:2*(i+1)]
-                    for i, name in enumerate(self._axis_names)
-                }
+            if len(args) == 1:
+                limits = args[0]
+                try:
+                    xmin, xmax, ymin, ymax = limits
+                except (TypeError, ValueError) as err:
+                    raise TypeError('the first argument to axis() must be an '
+                                    'iterable of the form '
+                                    '[xmin, xmax, ymin, ymax]') from err
             else:
-                limits = {}
-                for name in self._axis_names:
-                    ax_min = kwargs.pop(f'{name}min', None)
-                    ax_max = kwargs.pop(f'{name}max', None)
-                    limits[name] = (ax_min, ax_max)
-            for name, (ax_min, ax_max) in limits.items():
-                ax_auto = (None  # Keep autoscale state as is.
-                           if ax_min is None and ax_max is None
-                           else False)  # Turn off autoscale.
-                set_ax_lim = getattr(self, f'set_{name}lim')
-                set_ax_lim(ax_min, ax_max, emit=emit, auto=ax_auto)
+                xmin = kwargs.pop('xmin', None)
+                xmax = kwargs.pop('xmax', None)
+                ymin = kwargs.pop('ymin', None)
+                ymax = kwargs.pop('ymax', None)
+            xauto = (None  # Keep autoscale state as is.
+                     if xmin is None and xmax is None
+                     else False)  # Turn off autoscale.
+            yauto = (None
+                     if ymin is None and ymax is None
+                     else False)
+            self.set_xlim(xmin, xmax, emit=emit, auto=xauto)
+            self.set_ylim(ymin, ymax, emit=emit, auto=yauto)
         if kwargs:
-            raise _api.kwarg_error("axis", kwargs)
-        lims = ()
-        for name in self._axis_names:
-            get_ax_lim = getattr(self, f'get_{name}lim')
-            lims += get_ax_lim()
-        return lims
+            raise TypeError(f"axis() got an unexpected keyword argument "
+                            f"'{next(iter(kwargs))}'")
+        return (*self.get_xlim(), *self.get_ylim())
 
     def get_legend(self):
         """Return the `.Legend` instance, or None if no legend is defined."""
@@ -2235,23 +2127,19 @@ class _AxesBase(martist.Artist):
 
     def get_xaxis(self):
         """
-        [*Discouraged*] Return the XAxis instance.
+        Return the XAxis instance.
 
-        .. admonition:: Discouraged
-
-            The use of this function is discouraged. You should instead
-            directly access the attribute `~.Axes.xaxis`.
+        The use of this function is discouraged. You should instead directly
+        access the attribute ``ax.xaxis``.
         """
         return self.xaxis
 
     def get_yaxis(self):
         """
-        [*Discouraged*] Return the YAxis instance.
+        Return the YAxis instance.
 
-        .. admonition:: Discouraged
-
-            The use of this function is discouraged. You should instead
-            directly access the attribute `~.Axes.yaxis`.
+        The use of this function is discouraged. You should instead directly
+        access the attribute ``ax.yaxis``.
         """
         return self.yaxis
 
@@ -2267,12 +2155,18 @@ class _AxesBase(martist.Artist):
         Set the current image.
 
         This image will be the target of colormap functions like
-        ``pyplot.viridis``, and other functions such as `~.pyplot.clim`.  The
+        `~.pyplot.viridis`, and other functions such as `~.pyplot.clim`.  The
         current image is an attribute of the current Axes.
         """
-        _api.check_isinstance((mcoll.Collection, mimage.AxesImage), im=im)
-        if im not in self._children:
-            raise ValueError("Argument must be an image or collection in this Axes")
+        _api.check_isinstance(
+            (mpl.contour.ContourSet, mcoll.Collection, mimage.AxesImage),
+            im=im)
+        if isinstance(im, mpl.contour.ContourSet):
+            if im.collections[0] not in self._children:
+                raise ValueError("ContourSet must be in current Axes")
+        elif im not in self._children:
+            raise ValueError("Argument must be an image, collection, or "
+                             "ContourSet in this Axes")
         self._current_image = im
 
     def _gci(self):
@@ -2291,14 +2185,28 @@ class _AxesBase(martist.Artist):
                                   mlines.Line2D, mpatches.Patch))
                    for a in self._children)
 
+    def _deprecate_noninstance(self, _name, _types, **kwargs):
+        """
+        For each *key, value* pair in *kwargs*, check that *value* is an
+        instance of one of *_types*; if not, raise an appropriate deprecation.
+        """
+        for key, value in kwargs.items():
+            if not isinstance(value, _types):
+                _api.warn_deprecated(
+                    '3.5', name=_name,
+                    message=f'Passing argument *{key}* of unexpected type '
+                    f'{type(value).__qualname__} to %(name)s which only '
+                    f'accepts {_types} is deprecated since %(since)s and will '
+                    'become an error %(removal)s.')
+
     def add_artist(self, a):
         """
         Add an `.Artist` to the Axes; return the artist.
 
         Use `add_artist` only for artists for which there is no dedicated
         "add" method; and if necessary, use a method such as `update_datalim`
-        to manually update the `~.Axes.dataLim` if the artist is to be included
-        in autoscaling.
+        to manually update the dataLim if the artist is to be included in
+        autoscaling.
 
         If no ``transform`` has been specified when creating the artist (e.g.
         ``artist.get_transform() == None``) then the transform is set to
@@ -2308,14 +2216,13 @@ class _AxesBase(martist.Artist):
         self._children.append(a)
         a._remove_method = self._children.remove
         self._set_artist_props(a)
-        if a.get_clip_path() is None:
-            a.set_clip_path(self.patch)
+        a.set_clip_path(self.patch)
         self.stale = True
         return a
 
     def add_child_axes(self, ax):
         """
-        Add an `.Axes` to the Axes' children; return the child Axes.
+        Add an `.AxesBase` to the Axes' children; return the child Axes.
 
         This is the lowlevel version.  See `.axes.Axes.inset_axes`.
         """
@@ -2327,45 +2234,18 @@ class _AxesBase(martist.Artist):
         ax.stale_callback = martist._stale_axes_callback
 
         self.child_axes.append(ax)
-        ax._remove_method = functools.partial(
-            self.get_figure(root=False)._remove_axes, owners=[self.child_axes])
+        ax._remove_method = self.child_axes.remove
         self.stale = True
         return ax
 
     def add_collection(self, collection, autolim=True):
         """
         Add a `.Collection` to the Axes; return the collection.
-
-        Parameters
-        ----------
-        collection : `.Collection`
-            The collection to add.
-        autolim : bool
-            Whether to update data and view limits.
-
-            If *False*, the collection does not take part in any limit
-            operations.
-
-            .. versionchanged:: 3.11
-
-               Since 3.11 ``autolim=True`` matches the standard behavior
-               of other ``add_[artist]`` methods: Axes data and view limits
-               are both updated in the method, and the collection will
-               be considered in future data limit updates through
-               `.relim`.
-
-               Prior to matplotlib 3.11 this was only a one-time update
-               of the data limits. Updating view limits required an
-               explicit call to `~.Axes.autoscale_view`, and collections
-               did not take part in `.relim`.
-
-            As an implementation detail, the value "_datalim_only" is
-            supported to smooth the internal transition from pre-3.11
-            behavior. This is not a public interface and will be removed
-            again in the future.
         """
-        _api.check_isinstance(mcoll.Collection, collection=collection)
-        if not collection.get_label():
+        self._deprecate_noninstance('add_collection', mcoll.Collection,
+                                    collection=collection)
+        label = collection.get_label()
+        if not label:
             collection.set_label(f'_child{len(self._children)}')
         self._children.append(collection)
         collection._remove_method = self._children.remove
@@ -2375,14 +2255,19 @@ class _AxesBase(martist.Artist):
             collection.set_clip_path(self.patch)
 
         if autolim:
-            if autolim != "_datalim_only":
-                collection._set_in_autoscale(True)
             # Make sure viewLim is not stale (mostly to match
             # pre-lazy-autoscale behavior, which is not really better).
             self._unstale_viewLim()
-            self._update_collection_limits(collection)
-            if autolim != "_datalim_only":
-                self._request_autoscale_view()
+            datalim = collection.get_datalim(self.transData)
+            points = datalim.get_points()
+            if not np.isinf(datalim.minpos).all():
+                # By definition, if minpos (minimum positive value) is set
+                # (i.e., non-inf), then min(points) <= minpos <= max(points),
+                # and minpos would be superfluous. However, we add minpos to
+                # the call so that self.dataLim will update its own minpos.
+                # This ensures that log scales see the correct minimum.
+                points = np.concatenate([points, [datalim.minpos]])
+            self.update_datalim(points)
 
         self.stale = True
         return collection
@@ -2391,14 +2276,13 @@ class _AxesBase(martist.Artist):
         """
         Add an `.AxesImage` to the Axes; return the image.
         """
-        _api.check_isinstance(mimage.AxesImage, image=image)
+        self._deprecate_noninstance('add_image', mimage.AxesImage, image=image)
         self._set_artist_props(image)
         if not image.get_label():
             image.set_label(f'_child{len(self._children)}')
         self._children.append(image)
         image._remove_method = self._children.remove
         self.stale = True
-        image._set_in_autoscale(True)
         return image
 
     def _update_image_limits(self, image):
@@ -2409,7 +2293,7 @@ class _AxesBase(martist.Artist):
         """
         Add a `.Line2D` to the Axes; return the line.
         """
-        _api.check_isinstance(mlines.Line2D, line=line)
+        self._deprecate_noninstance('add_line', mlines.Line2D, line=line)
         self._set_artist_props(line)
         if line.get_clip_path() is None:
             line.set_clip_path(self.patch)
@@ -2420,36 +2304,22 @@ class _AxesBase(martist.Artist):
         self._children.append(line)
         line._remove_method = self._children.remove
         self.stale = True
-        line._set_in_autoscale(True)
         return line
 
     def _add_text(self, txt):
         """
         Add a `.Text` to the Axes; return the text.
         """
-        _api.check_isinstance(mtext.Text, txt=txt)
+        self._deprecate_noninstance('_add_text', mtext.Text, txt=txt)
         self._set_artist_props(txt)
         self._children.append(txt)
         txt._remove_method = self._children.remove
         self.stale = True
         return txt
 
-    def _point_in_data_domain(self, x, y):
-        """
-        Check if the data point (x, y) is within the valid domain of the axes
-        scales.
-
-        Returns False if the point is outside the data range
-        (e.g. negative coordinates with a log scale).
-        """
-        for val, axis in zip([x, y], self._axis_map.values()):
-            if not axis._scale.val_in_range(val):
-                return False
-        return True
-
     def _update_line_limits(self, line):
         """
-        Figures out the data limit of the given line, updating `.Axes.dataLim`.
+        Figures out the data limit of the given line, updating self.dataLim.
         """
         path = line.get_path()
         if path.vertices.size == 0:
@@ -2459,7 +2329,7 @@ class _AxesBase(martist.Artist):
 
         if line_trf == self.transData:
             data_path = path
-        elif any(line_trf.contains_branch_separately(self.transData)):
+        elif any(line_trf.contains_branch_seperately(self.transData)):
             # Compute the transform from line coordinates to data coordinates.
             trf_to_data = line_trf - self.transData
             # If transData is affine we can use the cached non-affine component
@@ -2482,7 +2352,7 @@ class _AxesBase(martist.Artist):
         if not data_path.vertices.size:
             return
 
-        updatex, updatey = line_trf.contains_branch_separately(self.transData)
+        updatex, updatey = line_trf.contains_branch_seperately(self.transData)
         if self.name != "rectilinear":
             # This block is mostly intended to handle axvline in polar plots,
             # for which updatey would otherwise be True.
@@ -2499,14 +2369,13 @@ class _AxesBase(martist.Artist):
         """
         Add a `.Patch` to the Axes; return the patch.
         """
-        _api.check_isinstance(mpatches.Patch, p=p)
+        self._deprecate_noninstance('add_patch', mpatches.Patch, p=p)
         self._set_artist_props(p)
         if p.get_clip_path() is None:
             p.set_clip_path(self.patch)
         self._update_patch_limits(p)
         self._children.append(p)
         p._remove_method = self._children.remove
-        p._set_in_autoscale(True)
         return p
 
     def _update_patch_limits(self, patch):
@@ -2522,12 +2391,21 @@ class _AxesBase(martist.Artist):
         if (isinstance(patch, mpatches.Rectangle) and
                 ((not patch.get_width()) and (not patch.get_height()))):
             return
-
         p = patch.get_path()
-        extent_vertices = p._extent_vertices(simplify=False)
+        # Get all vertices on the path
+        # Loop through each segment to get extrema for Bezier curve sections
+        vertices = []
+        for curve, code in p.iter_bezier():
+            # Get distance along the curve of any extrema
+            _, dzeros = curve.axis_aligned_extrema()
+            # Calculate vertcies of start, end and any extrema in between
+            vertices.append(curve([0, *dzeros, 1]))
+
+        if len(vertices):
+            vertices = np.row_stack(vertices)
 
         patch_trf = patch.get_transform()
-        updatex, updatey = patch_trf.contains_branch_separately(self.transData)
+        updatex, updatey = patch_trf.contains_branch_seperately(self.transData)
         if not (updatex or updatey):
             return
         if self.name != "rectilinear":
@@ -2537,41 +2415,17 @@ class _AxesBase(martist.Artist):
             if updatey and patch_trf == self.get_xaxis_transform():
                 updatey = False
         trf_to_data = patch_trf - self.transData
-        xys = trf_to_data.transform(extent_vertices)
+        xys = trf_to_data.transform(vertices)
         self.update_datalim(xys, updatex=updatex, updatey=updatey)
-
-    def _update_collection_limits(self, collection):
-        """Update the data limits for the given collection."""
-        datalim = collection.get_datalim(self.transData)
-        points = datalim.get_points()
-        if not np.isinf(datalim.minpos).all():
-            # By definition, if minpos (minimum positive value) is set
-            # (i.e., non-inf), then min(points) <= minpos <= max(points),
-            # and minpos would be superfluous. However, we add minpos to
-            # the call so that self.dataLim will update its own minpos.
-            # This ensures that log scales see the correct minimum.
-            points = np.concatenate([points, [datalim.minpos]])
-        # only update the dataLim for x/y if the collection uses transData
-        # in this direction.
-        x_is_data, y_is_data = (collection.get_transform()
-                                 .contains_branch_separately(self.transData))
-        ox_is_data, oy_is_data = (collection.get_offset_transform()
-                                   .contains_branch_separately(self.transData))
-        self.update_datalim(
-            points,
-            updatex=x_is_data or ox_is_data,
-            updatey=y_is_data or oy_is_data,
-        )
 
     def add_table(self, tab):
         """
         Add a `.Table` to the Axes; return the table.
         """
-        _api.check_isinstance(mtable.Table, tab=tab)
+        self._deprecate_noninstance('add_table', mtable.Table, tab=tab)
         self._set_artist_props(tab)
         self._children.append(tab)
-        if tab.get_clip_path() is None:
-            tab.set_clip_path(self.patch)
+        tab.set_clip_path(self.patch)
         tab._remove_method = self._children.remove
         return tab
 
@@ -2595,7 +2449,7 @@ class _AxesBase(martist.Artist):
                 self._unit_change_handler, axis_name, event=object())
         _api.check_in_list(self._axis_map, axis_name=axis_name)
         for line in self.lines:
-            line.recache(always=True)
+            line.recache_always()
         self.relim()
         self._request_autoscale_view(axis_name)
 
@@ -2603,27 +2457,27 @@ class _AxesBase(martist.Artist):
         """
         Recompute the data limits based on current artists.
 
+        At present, `.Collection` instances are not supported.
+
         Parameters
         ----------
         visible_only : bool, default: False
             Whether to exclude invisible artists.
         """
+        # Collections are deliberately not supported (yet); see
+        # the TODO note in artists.py.
         self.dataLim.ignore(True)
         self.dataLim.set_points(mtransforms.Bbox.null().get_points())
         self.ignore_existing_data_limits = True
 
         for artist in self._children:
             if not visible_only or artist.get_visible():
-                if not artist._get_in_autoscale():
-                    continue
                 if isinstance(artist, mlines.Line2D):
                     self._update_line_limits(artist)
                 elif isinstance(artist, mpatches.Patch):
                     self._update_patch_limits(artist)
                 elif isinstance(artist, mimage.AxesImage):
                     self._update_image_limits(artist)
-                elif isinstance(artist, mcoll.Collection):
-                    self._update_collection_limits(artist)
 
     def update_datalim(self, xys, updatex=True, updatey=True):
         """
@@ -2638,7 +2492,7 @@ class _AxesBase(martist.Artist):
         ----------
         xys : 2D array-like
             The points to include in the data limits Bbox. This can be either
-            a list of (x, y) tuples or a (N, 2) array.
+            a list of (x, y) tuples or a Nx2 array.
 
         updatex, updatey : bool, default: True
             Whether to update the x/y limits.
@@ -2735,13 +2589,6 @@ class _AxesBase(martist.Artist):
         Parameters
         ----------
         b : bool
-
-        See Also
-        --------
-        :ref:`autoscale`
-        matplotlib.axes.Axes.autoscale
-        matplotlib.axes.Axes.set_autoscalex_on
-        matplotlib.axes.Axes.set_autoscaley_on
         """
         for axis in self._axis_map.values():
             axis._set_autoscale_on(b)
@@ -2749,7 +2596,7 @@ class _AxesBase(martist.Artist):
     @property
     def use_sticky_edges(self):
         """
-        When autoscaling, whether to obey all `.Artist.sticky_edges`.
+        When autoscaling, whether to obey all `Artist.sticky_edges`.
 
         Default is ``True``.
 
@@ -2768,40 +2615,6 @@ class _AxesBase(martist.Artist):
         self._use_sticky_edges = bool(b)
         # No effect until next autoscaling, which will mark the Axes as stale.
 
-    def get_xmargin(self):
-        """
-        Retrieve autoscaling margin of the x-axis.
-
-        .. versionadded:: 3.9
-
-        Returns
-        -------
-        xmargin : float
-
-        See Also
-        --------
-        :ref:`autoscale_margins`
-        matplotlib.axes.Axes.set_xmargin
-        """
-        return self._xmargin
-
-    def get_ymargin(self):
-        """
-        Retrieve autoscaling margin of the y-axis.
-
-        .. versionadded:: 3.9
-
-        Returns
-        -------
-        ymargin : float
-
-        See Also
-        --------
-        :ref:`autoscale_margins`
-        matplotlib.axes.Axes.set_ymargin
-        """
-        return self._ymargin
-
     def set_xmargin(self, m):
         """
         Set padding of X data limits prior to autoscaling.
@@ -2817,13 +2630,6 @@ class _AxesBase(martist.Artist):
         Parameters
         ----------
         m : float greater than -0.5
-
-        See Also
-        --------
-        :ref:`autoscale_margins`
-        matplotlib.axes.Axes.margins
-        matplotlib.axes.Axes.get_xmargin
-
         """
         if m <= -0.5:
             raise ValueError("margin must be greater than -0.5")
@@ -2846,12 +2652,6 @@ class _AxesBase(martist.Artist):
         Parameters
         ----------
         m : float greater than -0.5
-
-        See Also
-        --------
-        :ref:`autoscale_margins`
-        matplotlib.axes.Axes.margins
-        matplotlib.axes.Axes.get_ymargin
         """
         if m <= -0.5:
             raise ValueError("margin must be greater than -0.5")
@@ -2861,29 +2661,19 @@ class _AxesBase(martist.Artist):
 
     def margins(self, *margins, x=None, y=None, tight=True):
         """
-        Set or retrieve margins around the data for autoscaling axis limits.
+        Set or retrieve autoscaling margins.
 
-        This allows to configure the padding around the data without having to
-        set explicit limits using `~.Axes.set_xlim` / `~.Axes.set_ylim`.
+        The padding added to each limit of the Axes is the *margin*
+        times the data interval. All input parameters must be floats
+        within the range [0, 1]. Passing both positional and keyword
+        arguments is invalid and will raise a TypeError. If no
+        arguments (positional or otherwise) are provided, the current
+        margins will remain in place and simply be returned.
 
-        Autoscaling determines the axis limits by adding *margin* times the
-        data interval as padding around the data. See the following illustration:
-
-        .. plot:: _embedded_plots/axes_margins.py
-
-        The margin is a fraction of the data interval: *margin* times the
-        data interval is added to each end of that interval before it is
-        used in autoscaling. If the margin is negative, the data range is
-        clipped instead of expanded. For example, if your data is in the
-        range [0, 2], a margin of 0.1 will result in a range [-0.2, 2.2];
-        a margin of -0.1 will result in a range of [0.2, 1.8].
-
-        All input parameters must be floats greater than -0.5. Passing both
-        positional and keyword arguments is invalid and will raise a TypeError.
-        If no arguments (positional or otherwise) are provided, the current
-        margins will remain unchanged and simply be returned.
-
-        The default margins are :rc:`axes.xmargin` and :rc:`axes.ymargin`.
+        Specifying any margin changes only the autoscaling; for example,
+        if *xmargin* is not None, then *xmargin* times the X data
+        interval will be added to each end of that interval before
+        it is used in autoscaling.
 
         Parameters
         ----------
@@ -2901,7 +2691,7 @@ class _AxesBase(martist.Artist):
             only the y-axis.
 
         tight : bool or None, default: True
-            The *tight* parameter is passed to `~.axes.Axes.autoscale_view`,
+            The *tight* parameter is passed to `autoscale_view`,
             which is executed after a margin is changed; the default
             here is *True*, on the assumption that when margins are
             specified, no additional padding to match tick marks is
@@ -2915,19 +2705,13 @@ class _AxesBase(martist.Artist):
         Notes
         -----
         If a previously used Axes method such as :meth:`pcolor` has set
-        `~.Axes.use_sticky_edges` to `True`, only the limits not set by
-        the "sticky artists" will be modified. To force all
-        margins to be set, set `~.Axes.use_sticky_edges` to `False`
+        :attr:`use_sticky_edges` to `True`, only the limits not set by
+        the "sticky artists" will be modified. To force all of the
+        margins to be set, set :attr:`use_sticky_edges` to `False`
         before calling :meth:`margins`.
-
-        See Also
-        --------
-        :ref:`autoscale_margins`
-        .Axes.set_xmargin, .Axes.set_ymargin
-        .Axes.set_xlim, .Axes.set_ylim
         """
 
-        if margins and (x is not None or y is not None):
+        if margins and x is not None and y is not None:
             raise TypeError('Cannot pass both positional and keyword '
                             'arguments for x and/or y.')
         elif len(margins) == 1:
@@ -2978,12 +2762,10 @@ class _AxesBase(martist.Artist):
         """
         Autoscale the axis view to the data (toggle).
 
-        Convenience method for simple axis view autoscaling. This:
-
-        - Turns autoscaling on or off (`~.axes.Axes.set_autoscalex_on` /
-          `~.axes.Axes.set_autoscaley_on`).
-        - Ensures that view limits will get updated when needed. - As view limits
-          are lazy-updated, this technically marks the view limits as stale.
+        Convenience method for simple axis view autoscaling.
+        It turns autoscaling on or off, and then,
+        if autoscaling for either axis is on, it performs
+        the autoscaling on the specified axis or Axes.
 
         Parameters
         ----------
@@ -2992,18 +2774,11 @@ class _AxesBase(martist.Artist):
             None leaves the autoscaling state unchanged.
         axis : {'both', 'x', 'y'}, default: 'both'
             The axis on which to operate.  (For 3D Axes, *axis* can also be set
-            to 'z', and 'both' refers to all three Axes.)
+            to 'z', and 'both' refers to all three axes.)
         tight : bool or None, default: None
             If True, first set the margins to zero.  Then, this argument is
-            forwarded to `~.axes.Axes.autoscale_view` (regardless of
-            its value); see the description of its behavior there.
-
-        See Also
-        --------
-        :ref:`autoscale`
-        matplotlib.axes.Axes.set_autoscale_on
-        matplotlib.axes.Axes.set_autoscalex_on
-        matplotlib.axes.Axes.set_autoscaley_on
+            forwarded to `autoscale_view` (regardless of its value); see the
+            description of its behavior there.
         """
         if enable is None:
             scalex = True
@@ -3049,10 +2824,10 @@ class _AxesBase(martist.Artist):
             behaves like True).
 
         scalex : bool, default: True
-            Whether to autoscale the x-axis.
+            Whether to autoscale the x axis.
 
         scaley : bool, default: True
-            Whether to autoscale the y-axis.
+            Whether to autoscale the y axis.
 
         Notes
         -----
@@ -3070,29 +2845,25 @@ class _AxesBase(martist.Artist):
         if tight is not None:
             self._tight = bool(tight)
 
-        x_shared_axes = self._shared_axes["x"].get_siblings(self)
-        y_shared_axes = self._shared_axes["y"].get_siblings(self)
-
         x_stickies = y_stickies = np.array([])
         if self.use_sticky_edges:
+            # Only iterate over Axes and artists if needed.  The check for
+            # ``hasattr(ax, "_children")`` is necessary because this can be
+            # called very early in the Axes init process (e.g., for twin Axes)
+            # when these attributes don't even exist yet, in which case
+            # `get_children` would raise an AttributeError.
             if self._xmargin and scalex and self.get_autoscalex_on():
-                x_sticky = []
-                for ax in x_shared_axes:
-                    for artist in ax._get_data_children():
-                        sticky_edges = artist._sticky_edges
-                        if sticky_edges is not None and sticky_edges.x:
-                            x_sticky.extend(sticky_edges.x)
-                if x_sticky:
-                    x_stickies = np.sort(x_sticky)
+                x_stickies = np.sort(np.concatenate([
+                    artist.sticky_edges.x
+                    for ax in self._shared_axes["x"].get_siblings(self)
+                    if hasattr(ax, "_children")
+                    for artist in ax.get_children()]))
             if self._ymargin and scaley and self.get_autoscaley_on():
-                y_sticky = []
-                for ax in y_shared_axes:
-                    for artist in ax._get_data_children():
-                        sticky_edges = artist._sticky_edges
-                        if sticky_edges is not None and sticky_edges.y:
-                            y_sticky.extend(sticky_edges.y)
-                if y_sticky:
-                    y_stickies = np.sort(y_sticky)
+                y_stickies = np.sort(np.concatenate([
+                    artist.sticky_edges.y
+                    for ax in self._shared_axes["y"].get_siblings(self)
+                    if hasattr(ax, "_children")
+                    for artist in ax.get_children()]))
         if self.get_xscale() == 'log':
             x_stickies = x_stickies[x_stickies > 0]
         if self.get_yscale() == 'log':
@@ -3103,9 +2874,11 @@ class _AxesBase(martist.Artist):
 
             if not (scale and axis._get_autoscale_on()):
                 return  # nothing to do...
+
+            shared = shared_axes.get_siblings(self)
             # Base autoscaling on finite data limits when there is at least one
             # finite data limit among all the shared_axes and intervals.
-            values = [val for ax in shared_axes
+            values = [val for ax in shared
                       for val in getattr(ax.dataLim, f"interval{name}")
                       if np.isfinite(val)]
             if values:
@@ -3121,22 +2894,20 @@ class _AxesBase(martist.Artist):
             x0, x1 = locator.nonsingular(x0, x1)
             # Find the minimum minpos for use in the margin calculation.
             minimum_minpos = min(
-                getattr(ax.dataLim, f"minpos{name}") for ax in shared_axes)
+                getattr(ax.dataLim, f"minpos{name}") for ax in shared)
 
             # Prevent margin addition from crossing a sticky value.  A small
             # tolerance must be added due to floating point issues with
-            # streamplot; it is defined relative to x1-x0 but has
+            # streamplot; it is defined relative to x0, x1, x1-x0 but has
             # no absolute term (e.g. "+1e-8") to avoid issues when working with
             # datasets where all values are tiny (less than 1e-8).
-            x0bound = x1bound = None
-            if len(stickies):
-                tol = 1e-5 * abs(x1 - x0)
-                # Index of largest element < x0 + tol, if any.
-                i0 = stickies.searchsorted(x0 + tol) - 1
-                x0bound = stickies[i0] if i0 != -1 else None
-                # Index of smallest element > x1 - tol, if any.
-                i1 = stickies.searchsorted(x1 - tol)
-                x1bound = stickies[i1] if i1 != len(stickies) else None
+            tol = 1e-5 * max(abs(x0), abs(x1), abs(x1 - x0))
+            # Index of largest element < x0 + tol, if any.
+            i0 = stickies.searchsorted(x0 + tol) - 1
+            x0bound = stickies[i0] if i0 != -1 else None
+            # Index of smallest element > x1 - tol, if any.
+            i1 = stickies.searchsorted(x1 - tol)
+            x1bound = stickies[i1] if i1 != len(stickies) else None
 
             # Add the margin in figure space and then transform back, to handle
             # non-linear scales.
@@ -3161,10 +2932,10 @@ class _AxesBase(martist.Artist):
             # End of definition of internal function 'handle_single_axis'.
 
         handle_single_axis(
-            scalex, x_shared_axes, 'x', self.xaxis, self._xmargin,
+            scalex, self._shared_axes["x"], 'x', self.xaxis, self._xmargin,
             x_stickies, self.set_xbound)
         handle_single_axis(
-            scaley, y_shared_axes, 'y', self.yaxis, self._ymargin,
+            scaley, self._shared_axes["y"], 'y', self.yaxis, self._ymargin,
             y_stickies, self.set_ybound)
 
     def _update_title_position(self, renderer):
@@ -3178,46 +2949,38 @@ class _AxesBase(martist.Artist):
 
         titles = (self.title, self._left_title, self._right_title)
 
-        if not any(title.get_text() for title in titles):
-            # If the titles are all empty, there is no need to update their positions.
-            return
-
-        # Need to check all our twins too, aligned axes, and all the children
-        # as well.
-        axs = set()
-        axs.update(self.child_axes)
-        axs.update(self._twinned_axes.get_siblings(self))
-        axs.update(
-            self.get_figure(root=False)._align_label_groups['title'].get_siblings(self))
-
-        for ax in self.child_axes:  # Child positions must be updated first.
-            locator = ax.get_axes_locator()
-            ax.apply_aspect(locator(self, renderer) if locator else None)
-
-        top = -np.inf
-        for ax in axs:
-            bb = None
-            if (ax.xaxis.get_ticks_position() in ['top', 'unknown'] or
-                    ax.xaxis.get_label_position() == 'top'):
-                bb = ax.xaxis.get_tightbbox(renderer)
-            if bb is None:
-                # Extent of the outline for colorbars, of the axes otherwise.
-                bb = ax.spines.get("outline", ax).get_window_extent()
-            top = max(top, bb.ymax)
-
         for title in titles:
             x, _ = title.get_position()
             # need to start again in case of window resizing
             title.set_position((x, 1.0))
-            if title.get_text():
-                for ax in axs:
+            # need to check all our twins too...
+            axs = self._twinned_axes.get_siblings(self)
+            # and all the children
+            for ax in self.child_axes:
+                if ax is not None:
+                    locator = ax.get_axes_locator()
+                    if locator:
+                        pos = locator(self, renderer)
+                        ax.apply_aspect(pos)
+                    else:
+                        ax.apply_aspect()
+                    axs = axs + [ax]
+            top = -np.Inf
+            for ax in axs:
+                bb = None
+                if (ax.xaxis.get_ticks_position() in ['top', 'unknown']
+                        or ax.xaxis.get_label_position() == 'top'):
+                    bb = ax.xaxis.get_tightbbox(renderer)
+                if bb is None:
+                    if 'outline' in ax.spines:
+                        # Special case for colorbars:
+                        bb = ax.spines['outline'].get_window_extent()
+                    else:
+                        bb = ax.get_window_extent(renderer)
+                top = max(top, bb.ymax)
+                if title.get_text():
                     ax.yaxis.get_tightbbox(renderer)  # update offsetText
-                    # A hidden offset text (e.g. on the shared y axis of an
-                    # inner subplot) is not drawn, so it must not move the
-                    # title: its tight bbox is non-finite and would otherwise
-                    # push the title to infinity.
-                    if (ax.yaxis.offsetText.get_visible()
-                            and ax.yaxis.offsetText.get_text()):
+                    if ax.yaxis.offsetText.get_text():
                         bb = ax.yaxis.offsetText.get_tightbbox(renderer)
                         if bb.intersection(title.get_tightbbox(renderer), bb):
                             top = bb.ymax
@@ -3259,7 +3022,11 @@ class _AxesBase(martist.Artist):
 
         # loop over self and child Axes...
         locator = self.get_axes_locator()
-        self.apply_aspect(locator(self, renderer) if locator else None)
+        if locator:
+            pos = locator(self, renderer)
+            self.apply_aspect(pos)
+        else:
+            self.apply_aspect()
 
         artists = self.get_children()
         artists.remove(self.patch)
@@ -3278,10 +3045,10 @@ class _AxesBase(martist.Artist):
             for _axis in self._axis_map.values():
                 artists.remove(_axis)
 
-        if not self.get_figure(root=True).canvas.is_saving():
+        if not self.figure.canvas.is_saving():
             artists = [
                 a for a in artists
-                if not a.get_animated()]
+                if not a.get_animated() or isinstance(a, mimage.AxesImage)]
         artists = sorted(artists, key=attrgetter('zorder'))
 
         # rasterize artists with negative zorder
@@ -3290,26 +3057,26 @@ class _AxesBase(martist.Artist):
 
         if (rasterization_zorder is not None and
                 artists and artists[0].zorder < rasterization_zorder):
-            split_index = np.searchsorted(
-                [art.zorder for art in artists],
-                rasterization_zorder, side='right'
-            )
-            artists_rasterized = artists[:split_index]
-            artists = artists[split_index:]
+            renderer.start_rasterizing()
+            artists_rasterized = [a for a in artists
+                                  if a.zorder < rasterization_zorder]
+            artists = [a for a in artists
+                       if a.zorder >= rasterization_zorder]
         else:
             artists_rasterized = []
 
+        # the patch draws the background rectangle -- the frame below
+        # will draw the edges
         if self.axison and self._frameon:
-            if artists_rasterized:
-                artists_rasterized = [self.patch] + artists_rasterized
-            else:
-                artists = [self.patch] + artists
+            self.patch.draw(renderer)
 
         if artists_rasterized:
-            _draw_rasterized(self.get_figure(root=True), artists_rasterized, renderer)
+            for a in artists_rasterized:
+                a.draw(renderer)
+            renderer.stop_rasterizing()
 
         mimage._draw_list_compositing_images(
-            renderer, self, artists, self.get_figure(root=True).suppressComposite)
+            renderer, self, artists, self.figure.suppressComposite)
 
         renderer.close_group('axes')
         self.stale = False
@@ -3317,18 +3084,33 @@ class _AxesBase(martist.Artist):
     def draw_artist(self, a):
         """
         Efficiently redraw a single artist.
+
+        This method can only be used after an initial draw of the figure,
+        because that creates and caches the renderer needed here.
         """
-        a.draw(self.get_figure(root=True).canvas.get_renderer())
+        if self.figure._cachedRenderer is None:
+            raise AttributeError("draw_artist can only be used after an "
+                                 "initial draw which caches the renderer")
+        a.draw(self.figure._cachedRenderer)
 
     def redraw_in_frame(self):
         """
         Efficiently redraw Axes data, but not axis ticks, labels, etc.
+
+        This method can only be used after an initial draw which caches the
+        renderer.
         """
+        if self.figure._cachedRenderer is None:
+            raise AttributeError("redraw_in_frame can only be used after an "
+                                 "initial draw which caches the renderer")
         with ExitStack() as stack:
             for artist in [*self._axis_map.values(),
                            self.title, self._left_title, self._right_title]:
                 stack.enter_context(artist._cm_set(visible=False))
-            self.draw(self.get_figure(root=True).canvas.get_renderer())
+            self.draw(self.figure._cachedRenderer)
+
+    def get_renderer_cache(self):
+        return self.figure._cachedRenderer
 
     # Axes rectangle characteristics
 
@@ -3345,7 +3127,6 @@ class _AxesBase(martist.Artist):
         b : bool
         """
         self._frameon = b
-        self._update_twinned_axes_patch_visibility()
         self.stale = True
 
     def get_axisbelow(self):
@@ -3374,34 +3155,32 @@ class _AxesBase(martist.Artist):
         b : bool or 'line'
             Possible values:
 
-            - *True* (zorder = 0.5): Ticks and gridlines are below patches and
-              lines, though still above images.
+            - *True* (zorder = 0.5): Ticks and gridlines are below all Artists.
             - 'line' (zorder = 1.5): Ticks and gridlines are above patches
               (e.g. rectangles, with default zorder = 1) but still below lines
               and markers (with their default zorder = 2).
             - *False* (zorder = 2.5): Ticks and gridlines are above patches
               and lines / markers.
 
-        Notes
-        -----
-        For more control, call the `~.Artist.set_zorder` method of each axis.
-
         See Also
         --------
         get_axisbelow
         """
-        # Check that b is True, False or 'line'
         self._axisbelow = axisbelow = validate_axisbelow(b)
-        zorder = {
-            True: 0.5,
-            'line': 1.5,
-            False: 2.5,
-        }[axisbelow]
+        if axisbelow is True:
+            zorder = 0.5
+        elif axisbelow is False:
+            zorder = 2.5
+        elif axisbelow == "line":
+            zorder = 1.5
+        else:
+            raise ValueError("Unexpected axisbelow value")
         for axis in self._axis_map.values():
             axis.set_zorder(zorder)
         self.stale = True
 
-    @_docstring.interpd
+    @_docstring.dedent_interpd
+    @_api.rename_parameter("3.5", "b", "visible")
     def grid(self, visible=None, which='major', axis='both', **kwargs):
         """
         Configure the grid lines.
@@ -3421,7 +3200,7 @@ class _AxesBase(martist.Artist):
         axis : {'both', 'x', 'y'}, optional
             The axis to apply the changes on.
 
-        **kwargs : `~matplotlib.lines.Line2D` properties
+        **kwargs : `.Line2D` properties
             Define the line properties of the grid, e.g.::
 
                 grid(color='r', linestyle='-', linewidth=2)
@@ -3444,7 +3223,7 @@ class _AxesBase(martist.Artist):
         if axis in ['y', 'both']:
             self.yaxis.grid(visible, which=which, **kwargs)
 
-    def ticklabel_format(self, *, axis='both', style=None, scilimits=None,
+    def ticklabel_format(self, *, axis='both', style='', scilimits=None,
                          useOffset=None, useLocale=None, useMathText=None):
         r"""
         Configure the `.ScalarFormatter` used by default for linear Axes.
@@ -3460,7 +3239,6 @@ class _AxesBase(martist.Artist):
         style : {'sci', 'scientific', 'plain'}
             Whether to use scientific notation.
             The formatter default is to use scientific notation.
-            'sci' is equivalent to 'scientific'.
 
         scilimits : pair of ints (m, n)
             Scientific notation is used only for numbers outside the range
@@ -3490,8 +3268,7 @@ class _AxesBase(martist.Artist):
         AttributeError
             If the current formatter is not a `.ScalarFormatter`.
         """
-        if isinstance(style, str):
-            style = style.lower()
+        style = style.lower()
         axis = axis.lower()
         if scilimits is not None:
             try:
@@ -3500,12 +3277,11 @@ class _AxesBase(martist.Artist):
             except (ValueError, TypeError) as err:
                 raise ValueError("scilimits must be a sequence of 2 integers"
                                  ) from err
-        STYLES = {'sci': True, 'scientific': True, 'plain': False, '': None, None: None}
-        # The '' option is included for backwards-compatibility.
-        is_sci_style = _api.getitem_checked(STYLES, style=style)
+        STYLES = {'sci': True, 'scientific': True, 'plain': False, '': None}
+        is_sci_style = _api.check_getitem(STYLES, style=style)
         axis_map = {**{k: [v] for k, v in self._axis_map.items()},
                     'both': list(self._axis_map.values())}
-        axises = _api.getitem_checked(axis_map, axis=axis)
+        axises = _api.check_getitem(axis_map, axis=axis)
         try:
             for axis in axises:
                 if is_sci_style is not None:
@@ -3568,8 +3344,7 @@ class _AxesBase(martist.Artist):
         Change the appearance of ticks, tick labels, and gridlines.
 
         Tick properties that are not explicitly set using the keyword
-        arguments remain unchanged unless *reset* is True. For the current
-        style settings, see `.Axis.get_tick_params`.
+        arguments remain unchanged unless *reset* is True.
 
         Parameters
         ----------
@@ -3588,17 +3363,15 @@ class _AxesBase(martist.Artist):
             Tick length in points.
         width : float
             Tick width in points.
-        color : :mpltype:`color`
+        color : color
             Tick color.
         pad : float
             Distance in points between tick and label.
         labelsize : float or str
             Tick label font size in points or as a string (e.g., 'large').
-        labelcolor : :mpltype:`color`
+        labelcolor : color
             Tick label color.
-        labelfontfamily : str
-            Tick label font.
-        colors : :mpltype:`color`
+        colors : color
             Tick color and label color.
         zorder : float
             Tick and label zorder.
@@ -3607,17 +3380,15 @@ class _AxesBase(martist.Artist):
         labelbottom, labeltop, labelleft, labelright : bool
             Whether to draw the respective tick labels.
         labelrotation : float
-            Tick label rotation angle in degrees. See `.Text.set_rotation`.
-        labelrotation_mode : {'default', 'anchor', 'xtick', 'ytick'}
-            Tick label rotation mode. See `.Text.set_rotation_mode`.
-        grid_color : :mpltype:`color`
+            Tick label rotation
+        grid_color : color
             Gridline color.
         grid_alpha : float
             Transparency of gridlines: 0 (transparent) to 1 (opaque).
         grid_linewidth : float
             Width of gridlines in points.
-        grid_linestyle : :mpltype:`linestyle`
-            Linestyle of the gridlines.
+        grid_linestyle : str
+            Any valid `.Line2D` line style spec.
 
         Examples
         --------
@@ -3649,25 +3420,18 @@ class _AxesBase(martist.Artist):
 
     def set_axis_off(self):
         """
-        Hide all visual components of the x- and y-axis.
+        Turn the x- and y-axis off.
 
-        This sets a flag to suppress drawing of all axis decorations, i.e.
-        axis labels, axis spines, and the axis tick component (tick markers,
-        tick labels, and grid lines). Individual visibility settings of these
-        components are ignored as long as `set_axis_off()` is in effect.
+        This affects the axis lines, ticks, ticklabels, grid and axis labels.
         """
         self.axison = False
         self.stale = True
 
     def set_axis_on(self):
         """
-        Do not hide all visual components of the x- and y-axis.
+        Turn the x- and y-axis on.
 
-        This reverts the effect of a prior `.set_axis_off()` call. Whether the
-        individual axis decorations are drawn is controlled by their respective
-        visibility settings.
-
-        This is on by default.
+        This affects the axis lines, ticks, ticklabels, grid and axis labels.
         """
         self.axison = True
         self.stale = True
@@ -3678,7 +3442,7 @@ class _AxesBase(martist.Artist):
         """
         Get the xlabel text string.
         """
-        label = self.xaxis.label
+        label = self.xaxis.get_label()
         return label.get_text()
 
     def set_xlabel(self, xlabel, fontdict=None, labelpad=None, *,
@@ -3701,7 +3465,7 @@ class _AxesBase(martist.Artist):
 
         Other Parameters
         ----------------
-        **kwargs : `~matplotlib.text.Text` properties
+        **kwargs : `.Text` properties
             `.Text` properties control the appearance of the label.
 
         See Also
@@ -3719,47 +3483,32 @@ class _AxesBase(martist.Artist):
                                 f"supplied")
 
         else:
-            loc = mpl._val_or_rc(loc, 'xaxis.labellocation')
+            loc = (loc if loc is not None
+                   else mpl.rcParams['xaxis.labellocation'])
             _api.check_in_list(('left', 'center', 'right'), loc=loc)
 
-            x = {
-                'left': 0,
-                'center': 0.5,
-                'right': 1,
-            }[loc]
-            kwargs.update(x=x, horizontalalignment=loc)
+            if loc == 'left':
+                kwargs.update(x=0, horizontalalignment='left')
+            elif loc == 'center':
+                kwargs.update(x=0.5, horizontalalignment='center')
+            elif loc == 'right':
+                kwargs.update(x=1, horizontalalignment='right')
 
         return self.xaxis.set_label_text(xlabel, fontdict, **kwargs)
 
     def invert_xaxis(self):
         """
-        [*Discouraged*] Invert the x-axis.
-
-        .. admonition:: Discouraged
-
-            The use of this method is discouraged.
-            Use `.Axes.set_xinverted` instead.
+        Invert the x-axis.
 
         See Also
         --------
-        get_xinverted
+        xaxis_inverted
         get_xlim, set_xlim
         get_xbound, set_xbound
         """
         self.xaxis.set_inverted(not self.xaxis.get_inverted())
 
-    set_xinverted = _axis_method_wrapper("xaxis", "set_inverted")
-    get_xinverted = _axis_method_wrapper("xaxis", "get_inverted")
     xaxis_inverted = _axis_method_wrapper("xaxis", "get_inverted")
-    if xaxis_inverted.__doc__:
-        xaxis_inverted.__doc__ = ("[*Discouraged*] " + xaxis_inverted.__doc__ +
-                                  textwrap.dedent("""
-
-        .. admonition:: Discouraged
-
-            The use of this method is discouraged.
-            Use `.Axes.get_xinverted` instead.
-        """))
 
     def get_xbound(self):
         """
@@ -3789,8 +3538,6 @@ class _AxesBase(martist.Artist):
         lower, upper : float or None
             The lower and upper bounds. If *None*, the respective axis bound
             is not modified.
-
-            .. ACCEPTS: (lower: float, upper: float)
 
         See Also
         --------
@@ -3823,8 +3570,8 @@ class _AxesBase(martist.Artist):
         See Also
         --------
         .Axes.set_xlim
-        .Axes.set_xbound, .Axes.get_xbound
-        .Axes.invert_xaxis, .Axes.xaxis_inverted
+        set_xbound, get_xbound
+        invert_xaxis, xaxis_inverted
 
         Notes
         -----
@@ -3845,15 +3592,14 @@ class _AxesBase(martist.Artist):
         """
         if limit is not None:
             converted_limit = convert(limit)
-            if isinstance(converted_limit, np.ndarray):
-                converted_limit = converted_limit.squeeze()
             if (isinstance(converted_limit, Real)
                     and not np.isfinite(converted_limit)):
                 raise ValueError("Axis limits cannot be NaN or Inf")
             return converted_limit
 
-    def set_xlim(self, left=None, right=None, *, emit=True, auto=False,
-                 xmin=None, xmax=None):
+    @_api.make_keyword_only("3.6", "emit")
+    def set_xlim(self, left=None, right=None, emit=True, auto=False,
+                 *, xmin=None, xmax=None):
         """
         Set the x-axis view limits.
 
@@ -3867,7 +3613,7 @@ class _AxesBase(martist.Artist):
             (*left*, *right*) as the first positional argument (or as
             the *left* keyword argument).
 
-            .. ACCEPTS: (left: float, right: float)
+            .. ACCEPTS: (bottom: float, top: float)
 
         right : float, optional
             The right xlim in data coordinates. Passing *None* leaves the
@@ -3931,22 +3677,61 @@ class _AxesBase(martist.Artist):
         return self.xaxis._set_lim(left, right, emit=emit, auto=auto)
 
     get_xscale = _axis_method_wrapper("xaxis", "get_scale")
-    set_xscale = _axis_method_wrapper("xaxis", "_set_axes_scale")
+
+    def set_xscale(self, value, **kwargs):
+        """
+        Set the x-axis scale.
+
+        Parameters
+        ----------
+        value : {"linear", "log", "symlog", "logit", ...} or `.ScaleBase`
+            The axis scale type to apply.
+
+        **kwargs
+            Different keyword arguments are accepted, depending on the scale.
+            See the respective class keyword arguments:
+
+            - `matplotlib.scale.LinearScale`
+            - `matplotlib.scale.LogScale`
+            - `matplotlib.scale.SymmetricalLogScale`
+            - `matplotlib.scale.LogitScale`
+            - `matplotlib.scale.FuncScale`
+
+        Notes
+        -----
+        By default, Matplotlib supports the above mentioned scales.
+        Additionally, custom scales may be registered using
+        `matplotlib.scale.register_scale`. These scales can then also
+        be used here.
+        """
+        old_default_lims = (self.xaxis.get_major_locator()
+                            .nonsingular(-np.inf, np.inf))
+        g = self.get_shared_x_axes()
+        for ax in g.get_siblings(self):
+            ax.xaxis._set_scale(value, **kwargs)
+            ax._update_transScale()
+            ax.stale = True
+        new_default_lims = (self.xaxis.get_major_locator()
+                            .nonsingular(-np.inf, np.inf))
+        if old_default_lims != new_default_lims:
+            # Force autoscaling now, to take advantage of the scale locator's
+            # nonsingular() before it possibly gets swapped out by the user.
+            self.autoscale_view(scaley=False)
+
     get_xticks = _axis_method_wrapper("xaxis", "get_ticklocs")
-    set_xticks = _axis_method_wrapper("xaxis", "set_ticks",
-                                      doc_sub={'set_ticks': 'set_xticks'})
+    set_xticks = _axis_method_wrapper("xaxis", "set_ticks")
     get_xmajorticklabels = _axis_method_wrapper("xaxis", "get_majorticklabels")
     get_xminorticklabels = _axis_method_wrapper("xaxis", "get_minorticklabels")
     get_xticklabels = _axis_method_wrapper("xaxis", "get_ticklabels")
     set_xticklabels = _axis_method_wrapper(
-        "xaxis", "set_ticklabels",
+        "xaxis", "_set_ticklabels",
         doc_sub={"Axis.set_ticks": "Axes.set_xticks"})
 
     def get_ylabel(self):
         """
         Get the ylabel text string.
         """
-        label = self.yaxis.label
+        label = self.yaxis.get_label()
         return label.get_text()
 
     def set_ylabel(self, ylabel, fontdict=None, labelpad=None, *,
@@ -3969,7 +3754,7 @@ class _AxesBase(martist.Artist):
 
         Other Parameters
         ----------------
-        **kwargs : `~matplotlib.text.Text` properties
+        **kwargs : `.Text` properties
             `.Text` properties control the appearance of the label.
 
         See Also
@@ -3987,47 +3772,32 @@ class _AxesBase(martist.Artist):
                                 f"supplied")
 
         else:
-            loc = mpl._val_or_rc(loc, 'yaxis.labellocation')
+            loc = (loc if loc is not None
+                   else mpl.rcParams['yaxis.labellocation'])
             _api.check_in_list(('bottom', 'center', 'top'), loc=loc)
 
-            y, ha = {
-                'bottom': (0, 'left'),
-                'center': (0.5, 'center'),
-                'top': (1, 'right')
-            }[loc]
-            kwargs.update(y=y, horizontalalignment=ha)
+            if loc == 'bottom':
+                kwargs.update(y=0, horizontalalignment='left')
+            elif loc == 'center':
+                kwargs.update(y=0.5, horizontalalignment='center')
+            elif loc == 'top':
+                kwargs.update(y=1, horizontalalignment='right')
 
         return self.yaxis.set_label_text(ylabel, fontdict, **kwargs)
 
     def invert_yaxis(self):
         """
-        [*Discouraged*]  Invert the y-axis.
-
-        .. admonition:: Discouraged
-
-            The use of this method is discouraged.
-            Use `.Axes.set_yinverted` instead.
+        Invert the y-axis.
 
         See Also
         --------
-        get_yinverted
+        yaxis_inverted
         get_ylim, set_ylim
         get_ybound, set_ybound
         """
         self.yaxis.set_inverted(not self.yaxis.get_inverted())
 
-    set_yinverted = _axis_method_wrapper("yaxis", "set_inverted")
-    get_yinverted = _axis_method_wrapper("yaxis", "get_inverted")
     yaxis_inverted = _axis_method_wrapper("yaxis", "get_inverted")
-    if yaxis_inverted.__doc__:
-        yaxis_inverted.__doc__ = ("[*Discouraged*] " + yaxis_inverted.__doc__ +
-                                  textwrap.dedent("""
-
-        .. admonition:: Discouraged
-
-            The use of this method is discouraged.
-            Use `.Axes.get_yinverted` instead.
-        """))
 
     def get_ybound(self):
         """
@@ -4057,8 +3827,6 @@ class _AxesBase(martist.Artist):
         lower, upper : float or None
             The lower and upper bounds. If *None*, the respective axis bound
             is not modified.
-
-         .. ACCEPTS: (lower: float, upper: float)
 
         See Also
         --------
@@ -4091,8 +3859,8 @@ class _AxesBase(martist.Artist):
         See Also
         --------
         .Axes.set_ylim
-        .Axes.set_ybound, .Axes.get_ybound
-        .Axes.invert_yaxis, .Axes.yaxis_inverted
+        set_ybound, get_ybound
+        invert_yaxis, yaxis_inverted
 
         Notes
         -----
@@ -4101,8 +3869,9 @@ class _AxesBase(martist.Artist):
         """
         return tuple(self.viewLim.intervaly)
 
-    def set_ylim(self, bottom=None, top=None, *, emit=True, auto=False,
-                 ymin=None, ymax=None):
+    @_api.make_keyword_only("3.6", "emit")
+    def set_ylim(self, bottom=None, top=None, emit=True, auto=False,
+                 *, ymin=None, ymax=None):
         """
         Set the y-axis view limits.
 
@@ -4180,15 +3949,54 @@ class _AxesBase(martist.Artist):
         return self.yaxis._set_lim(bottom, top, emit=emit, auto=auto)
 
     get_yscale = _axis_method_wrapper("yaxis", "get_scale")
-    set_yscale = _axis_method_wrapper("yaxis", "_set_axes_scale")
+
+    def set_yscale(self, value, **kwargs):
+        """
+        Set the y-axis scale.
+
+        Parameters
+        ----------
+        value : {"linear", "log", "symlog", "logit", ...} or `.ScaleBase`
+            The axis scale type to apply.
+
+        **kwargs
+            Different keyword arguments are accepted, depending on the scale.
+            See the respective class keyword arguments:
+
+            - `matplotlib.scale.LinearScale`
+            - `matplotlib.scale.LogScale`
+            - `matplotlib.scale.SymmetricalLogScale`
+            - `matplotlib.scale.LogitScale`
+            - `matplotlib.scale.FuncScale`
+
+        Notes
+        -----
+        By default, Matplotlib supports the above mentioned scales.
+        Additionally, custom scales may be registered using
+        `matplotlib.scale.register_scale`. These scales can then also
+        be used here.
+        """
+        old_default_lims = (self.yaxis.get_major_locator()
+                            .nonsingular(-np.inf, np.inf))
+        g = self.get_shared_y_axes()
+        for ax in g.get_siblings(self):
+            ax.yaxis._set_scale(value, **kwargs)
+            ax._update_transScale()
+            ax.stale = True
+        new_default_lims = (self.yaxis.get_major_locator()
+                            .nonsingular(-np.inf, np.inf))
+        if old_default_lims != new_default_lims:
+            # Force autoscaling now, to take advantage of the scale locator's
+            # nonsingular() before it possibly gets swapped out by the user.
+            self.autoscale_view(scalex=False)
+
     get_yticks = _axis_method_wrapper("yaxis", "get_ticklocs")
-    set_yticks = _axis_method_wrapper("yaxis", "set_ticks",
-                                      doc_sub={'set_ticks': 'set_yticks'})
+    set_yticks = _axis_method_wrapper("yaxis", "set_ticks")
     get_ymajorticklabels = _axis_method_wrapper("yaxis", "get_majorticklabels")
     get_yminorticklabels = _axis_method_wrapper("yaxis", "get_minorticklabels")
     get_yticklabels = _axis_method_wrapper("yaxis", "get_ticklabels")
     set_yticklabels = _axis_method_wrapper(
-        "yaxis", "set_ticklabels",
+        "yaxis", "_set_ticklabels",
         doc_sub={"Axis.set_ticks": "Axes.set_yticks"})
 
     xaxis_date = _axis_method_wrapper("xaxis", "axis_date")
@@ -4198,7 +4006,7 @@ class _AxesBase(martist.Artist):
         """
         Return *x* formatted as an x-value.
 
-        This function will use the `!fmt_xdata` attribute if it is not None,
+        This function will use the `.fmt_xdata` attribute if it is not None,
         else will fall back on the xaxis major formatter.
         """
         return (self.fmt_xdata if self.fmt_xdata is not None
@@ -4206,9 +4014,9 @@ class _AxesBase(martist.Artist):
 
     def format_ydata(self, y):
         """
-        Return *y* formatted as a y-value.
+        Return *y* formatted as an y-value.
 
-        This function will use the `!fmt_ydata` attribute if it is not None,
+        This function will use the `.fmt_ydata` attribute if it is not None,
         else will fall back on the yaxis major formatter.
         """
         return (self.fmt_ydata if self.fmt_ydata is not None
@@ -4216,20 +4024,10 @@ class _AxesBase(martist.Artist):
 
     def format_coord(self, x, y):
         """Return a format string formatting the *x*, *y* coordinates."""
-        twins = self._twinned_axes.get_siblings(self)
-        if len(twins) == 1:
-            return "(x, y) = ({}, {})".format(
-                "???" if x is None else self.format_xdata(x),
-                "???" if y is None else self.format_ydata(y))
-        screen_xy = self.transData.transform((x, y))
-        xy_strs = []
-        # Retrieve twins in the order of self.figure.axes to sort tied zorders (which is
-        # the common case) by the order in which they are added to the figure.
-        for ax in sorted(twins, key=attrgetter("zorder")):
-            data_x, data_y = ax.transData.inverted().transform(screen_xy)
-            xy_strs.append(
-                "({}, {})".format(ax.format_xdata(data_x), ax.format_ydata(data_y)))
-        return "(x, y) = {}".format(" | ".join(xy_strs))
+        return "x={} y={}".format(
+            "???" if x is None else self.format_xdata(x),
+            "???" if y is None else self.format_ydata(y),
+        )
 
     def minorticks_on(self):
         """
@@ -4238,13 +4036,22 @@ class _AxesBase(martist.Artist):
         Displaying minor ticks may reduce performance; you may turn them off
         using `minorticks_off()` if drawing speed is a problem.
         """
-        self.xaxis.minorticks_on()
-        self.yaxis.minorticks_on()
+        for ax in (self.xaxis, self.yaxis):
+            scale = ax.get_scale()
+            if scale == 'log':
+                s = ax._scale
+                ax.set_minor_locator(mticker.LogLocator(s.base, s.subs))
+            elif scale == 'symlog':
+                s = ax._scale
+                ax.set_minor_locator(
+                    mticker.SymmetricalLogLocator(s._transform, s.subs))
+            else:
+                ax.set_minor_locator(mticker.AutoMinorLocator())
 
     def minorticks_off(self):
         """Remove minor ticks from the Axes."""
-        self.xaxis.minorticks_off()
-        self.yaxis.minorticks_off()
+        self.xaxis.set_minor_locator(mticker.NullLocator())
+        self.yaxis.set_minor_locator(mticker.NullLocator())
 
     # Interactive manipulation
 
@@ -4273,11 +4080,6 @@ class _AxesBase(martist.Artist):
         Parameters
         ----------
         b : bool
-
-        See Also
-        --------
-        matplotlib.axes.Axes.set_forward_navigation_events
-
         """
         self._navigate = b
 
@@ -4285,51 +4087,51 @@ class _AxesBase(martist.Artist):
         """
         Get the navigation toolbar button status: 'PAN', 'ZOOM', or None.
         """
-        toolbar = self.figure.canvas.toolbar
-        if toolbar:
-            return None if toolbar.mode.name == "NONE" else toolbar.mode.name
-        manager = self.figure.canvas.manager
-        if manager and manager.toolmanager:
-            mode = manager.toolmanager.active_toggle.get("default")
-            return None if mode is None else mode.upper()
+        return self._navigate_mode
 
-    @_api.deprecated("3.11")
     def set_navigate_mode(self, b):
         """
         Set the navigation toolbar button status.
 
         .. warning::
             This is not a user-API function.
+
         """
+        self._navigate_mode = b
 
     def _get_view(self):
         """
         Save information required to reproduce the current view.
 
-        This method is called before a view is changed, such as during a pan or zoom
-        initiated by the user.  It returns an opaque object that describes the current
-        view, in a format compatible with :meth:`_set_view`.
+        Called before a view is changed, such as during a pan or zoom
+        initiated by the user. You may return any information you deem
+        necessary to describe the view.
 
-        The default implementation saves the view limits and autoscaling state.
-        Subclasses may override this as needed, as long as :meth:`_set_view` is also
-        adjusted accordingly.
+        .. note::
+
+            Intended to be overridden by new projection types, but if not, the
+            default implementation saves the view limits. You *must* implement
+            :meth:`_set_view` if you implement this method.
         """
-        return {
-            "xlim": self.get_xlim(), "autoscalex_on": self.get_autoscalex_on(),
-            "ylim": self.get_ylim(), "autoscaley_on": self.get_autoscaley_on(),
-        }
+        xmin, xmax = self.get_xlim()
+        ymin, ymax = self.get_ylim()
+        return xmin, xmax, ymin, ymax
 
     def _set_view(self, view):
         """
         Apply a previously saved view.
 
-        This method is called when restoring a view (with the return value of
-        :meth:`_get_view` as argument), such as with the navigation buttons.
+        Called when restoring a view, such as with the navigation buttons.
 
-        Subclasses that override :meth:`_get_view` also need to override this method
-        accordingly.
+        .. note::
+
+            Intended to be overridden by new projection types, but if not, the
+            default implementation restores the view limits. You *must*
+            implement :meth:`_get_view` if you implement this method.
         """
-        self.set(**view)
+        xmin, xmax, ymin, ymax = view
+        self.set_xlim((xmin, xmax))
+        self.set_ylim((ymin, ymax))
 
     def _prepare_view_from_bbox(self, bbox, direction='in',
                                 mode=None, twinx=False, twiny=False):
@@ -4573,20 +4375,6 @@ class _AxesBase(martist.Artist):
             self.set_xlim(points[:, 0])
             self.set_ylim(points[:, 1])
 
-    def _get_data_children(self):
-        """
-        Return artists that represent data (plot lines, collections, images,
-        patches, etc.) as opposed to auxiliary artists needed to draw the
-        Axes itself (spines, titles, axis objects, etc.).
-
-        Data children are the artists that can contribute to autoscaling
-        and sticky edges.
-
-        Note: This is a preliminary definition and has not been thought
-        through completely. We may want to revise this later.
-        """
-        return [*self._children, *self._axis_map.values()]
-
     def get_children(self):
         # docstring inherited.
         return [
@@ -4601,6 +4389,9 @@ class _AxesBase(martist.Artist):
 
     def contains(self, mouseevent):
         # docstring inherited.
+        inside, info = self._default_contains(mouseevent)
+        if inside is not None:
+            return inside, info
         return self.patch.contains(mouseevent)
 
     def contains_point(self, point):
@@ -4642,8 +4433,8 @@ class _AxesBase(martist.Artist):
         return [a for a in artists if a.get_visible() and a.get_in_layout()
                 and (isinstance(a, noclip) or not a._fully_clipped_to_axes())]
 
-    def get_tightbbox(self, renderer=None, *, call_axes_locator=True,
-                      bbox_extra_artists=None, for_layout_only=False):
+    def get_tightbbox(self, renderer, call_axes_locator=True,
+                      bbox_extra_artists=None, *, for_layout_only=False):
         """
         Return the tight bounding box of the Axes, including axis and their
         decorators (xlabel, title, etc).
@@ -4686,22 +4477,20 @@ class _AxesBase(martist.Artist):
         """
 
         bb = []
-        if renderer is None:
-            renderer = self.get_figure(root=True)._get_renderer()
 
         if not self.get_visible():
             return None
 
         locator = self.get_axes_locator()
-        self.apply_aspect(
-            locator(self, renderer) if locator and call_axes_locator else None)
+        if locator and call_axes_locator:
+            pos = locator(self, renderer)
+            self.apply_aspect(pos)
+        else:
+            self.apply_aspect()
 
         for axis in self._axis_map.values():
             if self.axison and axis.get_visible():
-                if for_layout_only:
-                    ba = martist._get_tightbbox_for_layout_only(axis, renderer)
-                else:
-                    ba = axis.get_tightbbox(renderer)
+                ba = martist._get_tightbbox_for_layout_only(axis, renderer)
                 if ba:
                     bb.append(ba)
         self._update_title_position(renderer)
@@ -4725,74 +4514,28 @@ class _AxesBase(martist.Artist):
 
         for a in bbox_artists:
             bbox = a.get_tightbbox(renderer)
-            if bbox is not None and bbox._is_finite():
+            if (bbox is not None
+                    and 0 < bbox.width < np.inf
+                    and 0 < bbox.height < np.inf):
                 bb.append(bbox)
         return mtransforms.Bbox.union(
             [b for b in bb if b.width != 0 or b.height != 0])
 
-    def _update_twinned_axes_patch_visibility(self):
-        """
-        Update patch visibility for a group of twinned Axes.
-
-        Only the bottom-most Axes in the group (lowest zorder, breaking ties by
-        creation/insertion order) has a visible background patch.
-        """
-        if self not in self._twinned_axes:
-            return
-        twinned = list(self._twinned_axes.get_siblings(self))
-        if not twinned:
-            return
-        fig = self.get_figure(root=False)
-        fig_axes = fig.axes if fig is not None else []
-        insertion_order = {ax: idx for idx, ax in enumerate(fig_axes)}
-
-        twinned.sort(
-            key=lambda ax: (ax.get_zorder(), insertion_order.get(ax, len(fig_axes)))
-        )
-        bottom = twinned[0]
-        for ax in twinned:
-            patch = getattr(ax, "patch", None)
-            if patch is not None:
-                patch.set_visible((ax is bottom) and ax.get_frame_on())
-
-    def _make_twin_axes(self, *args, delta_zorder=0.0, **kwargs):
+    def _make_twin_axes(self, *args, **kwargs):
         """Make a twinx Axes of self. This is used for twinx and twiny."""
+        # Typically, SubplotBase._make_twin_axes is called instead of this.
         if 'sharex' in kwargs and 'sharey' in kwargs:
-            # The following line is added in v2.2 to avoid breaking Seaborn,
-            # which currently uses this internal API.
-            if kwargs["sharex"] is not self and kwargs["sharey"] is not self:
-                raise ValueError("Twinned Axes may share only one axis")
-        ss = self.get_subplotspec()
-        if ss:
-            twin = self.get_figure(root=False).add_subplot(ss, *args, **kwargs)
-        else:
-            twin = self.get_figure(root=False).add_axes(
-                self.get_position(True), *args, **kwargs,
-                axes_locator=_TransformedBoundsLocator(
-                    [0, 0, 1, 1], self.transAxes))
+            raise ValueError("Twinned Axes may share only one axis")
+        ax2 = self.figure.add_axes(
+            self.get_position(True), *args, **kwargs,
+            axes_locator=_TransformedBoundsLocator(
+                [0, 0, 1, 1], self.transAxes))
         self.set_adjustable('datalim')
-        twin.set_adjustable('datalim')
-        twin.set_zorder(self.get_zorder() + delta_zorder)
+        ax2.set_adjustable('datalim')
+        self._twinned_axes.join(self, ax2)
+        return ax2
 
-        self._twinned_axes.join(self, twin)
-
-        # If the parent Axes has been manually positioned (set_position() sets
-        # in_layout=False), the SubplotSpec-based add_subplot(...) path ignores
-        # that manual position when creating a twin. In that case, explicitly
-        # copy both the original and active positions to the twin so they start
-        # aligned.
-        #
-        # For layout-managed Axes (in_layout=True), we keep the existing
-        # SubplotSpec-driven behavior, so layout engines such as tight_layout
-        # and constrained_layout continue to control positioning.
-        if not self.get_in_layout():
-            twin._set_position(self.get_position(original=True), which="original")
-            twin._set_position(self.get_position(original=False), which="active")
-
-        self._update_twinned_axes_patch_visibility()
-        return twin
-
-    def twinx(self, axes_class=None, *, delta_zorder=0.0, **kwargs):
+    def twinx(self):
         """
         Create a twin Axes sharing the xaxis.
 
@@ -4801,28 +4544,6 @@ class _AxesBase(martist.Artist):
         x-axis autoscale setting will be inherited from the original
         Axes.  To ensure that the tick marks of both y-axes align, see
         `~matplotlib.ticker.LinearLocator`.
-
-        Parameters
-        ----------
-        axes_class : subclass type of `~.axes.Axes`, optional
-            The `.axes.Axes` subclass that is instantiated.  This parameter
-            is incompatible with *projection* and *polar*.  See
-            :ref:`axisartist_users-guide-index` for examples.
-
-            By default, `~.axes.Axes` is used.
-
-            .. versionadded:: 3.11
-
-        delta_zorder : float, default: 0
-            A zorder offset for the twin Axes, relative to the original Axes.
-            The twin's zorder is set to ``self.get_zorder() + delta_zorder``.
-            By default (*delta_zorder* is 0), the twin has the same zorder as
-            the original Axes.
-
-        kwargs : dict
-            The keyword arguments passed to `.Figure.add_subplot` or `.Figure.add_axes`.
-
-            .. versionadded:: 3.11
 
         Returns
         -------
@@ -4834,19 +4555,17 @@ class _AxesBase(martist.Artist):
         For those who are 'picking' artists while using twinx, pick
         events are only called for the artists in the top-most Axes.
         """
-        if axes_class:
-            kwargs["axes_class"] = axes_class
-        ax2 = self._make_twin_axes(sharex=self, delta_zorder=delta_zorder, **kwargs)
+        ax2 = self._make_twin_axes(sharex=self)
         ax2.yaxis.tick_right()
         ax2.yaxis.set_label_position('right')
         ax2.yaxis.set_offset_position('right')
         ax2.set_autoscalex_on(self.get_autoscalex_on())
         self.yaxis.tick_left()
         ax2.xaxis.set_visible(False)
-        ax2.xaxis.units = self.xaxis.units
+        ax2.patch.set_visible(False)
         return ax2
 
-    def twiny(self, axes_class=None, *, delta_zorder=0.0, **kwargs):
+    def twiny(self):
         """
         Create a twin Axes sharing the yaxis.
 
@@ -4855,28 +4574,6 @@ class _AxesBase(martist.Artist):
         y-axis autoscale setting will be inherited from the original Axes.
         To ensure that the tick marks of both x-axes align, see
         `~matplotlib.ticker.LinearLocator`.
-
-        Parameters
-        ----------
-        axes_class : subclass type of `~.axes.Axes`, optional
-            The `.axes.Axes` subclass that is instantiated.  This parameter
-            is incompatible with *projection* and *polar*.  See
-            :ref:`axisartist_users-guide-index` for examples.
-
-            By default, `~.axes.Axes` is used.
-
-            .. versionadded:: 3.11
-
-        delta_zorder : float, default: 0
-            A zorder offset for the twin Axes, relative to the original Axes.
-            The twin's zorder is set to ``self.get_zorder() + delta_zorder``.
-            By default (*delta_zorder* is 0), the twin has the same zorder as
-            the original Axes.
-
-        kwargs : dict
-            The keyword arguments passed to `.Figure.add_subplot` or `.Figure.add_axes`.
-
-            .. versionadded:: 3.11
 
         Returns
         -------
@@ -4888,222 +4585,19 @@ class _AxesBase(martist.Artist):
         For those who are 'picking' artists while using twiny, pick
         events are only called for the artists in the top-most Axes.
         """
-        if axes_class:
-            kwargs["axes_class"] = axes_class
-        ax2 = self._make_twin_axes(sharey=self, delta_zorder=delta_zorder, **kwargs)
+        ax2 = self._make_twin_axes(sharey=self)
         ax2.xaxis.tick_top()
         ax2.xaxis.set_label_position('top')
         ax2.set_autoscaley_on(self.get_autoscaley_on())
         self.xaxis.tick_bottom()
         ax2.yaxis.set_visible(False)
-        ax2.yaxis.units = self.yaxis.units
+        ax2.patch.set_visible(False)
         return ax2
 
-    @classmethod
-    def get_shared_x_axes(cls):
-        """Return an immutable view on the shared x-axes Grouper."""
-        return cbook.GrouperView(cls._shared_axes["x"])
+    def get_shared_x_axes(self):
+        """Return a reference to the shared axes Grouper object for x axes."""
+        return self._shared_axes["x"]
 
-    @classmethod
-    def get_shared_y_axes(cls):
-        """Return an immutable view on the shared y-axes Grouper."""
-        return cbook.GrouperView(cls._shared_axes["y"])
-
-    def label_outer(self, remove_inner_ticks=False):
-        """
-        Only show "outer" labels and tick labels.
-
-        x-labels are only kept for subplots on the last row (or first row, if
-        labels are on the top side); y-labels only for subplots on the first
-        column (or last column, if labels are on the right side).
-
-        Parameters
-        ----------
-        remove_inner_ticks : bool, default: False
-            If True, remove the inner ticks as well (not only tick labels).
-
-            .. versionadded:: 3.8
-        """
-        self._label_outer_xaxis(skip_non_rectangular_axes=False,
-                                remove_inner_ticks=remove_inner_ticks)
-        self._label_outer_yaxis(skip_non_rectangular_axes=False,
-                                remove_inner_ticks=remove_inner_ticks)
-
-    def _get_subplotspec_with_optional_colorbar(self):
-        """
-        Return the subplotspec for this Axes, except that if this Axes has been
-        moved to a subgridspec to make room for a colorbar, then return the
-        subplotspec that encloses both this Axes and the colorbar Axes.
-        """
-        ss = self.get_subplotspec()
-        if any(cax.get_subplotspec() for cax in self._colorbars):
-            ss = ss.get_gridspec()._subplot_spec
-        return ss
-
-    def _apply_label_outer_xaxis_config(
-        self, is_bottom, is_top, remove_inner_ticks=False
-    ):
-        """Apply the outer label configuration for the x-axis."""
-        label_position = self.xaxis.get_label_position()
-        if not is_top:  # Remove top label/ticklabels/offsettext.
-            if label_position == "top":
-                self.set_xlabel("")
-            top_kw = {'top': False} if remove_inner_ticks else {}
-            self.xaxis.set_tick_params(
-                which="both", labeltop=False, **top_kw)
-            if self.xaxis.offsetText.get_position()[1] == 1:
-                self.xaxis.offsetText.set_visible(False)
-
-        if not is_bottom:  # Remove bottom label/ticklabels/offsettext.
-            if label_position == "bottom":
-                self.set_xlabel("")
-            bottom_kw = {'bottom': False} if remove_inner_ticks else {}
-            self.xaxis.set_tick_params(
-                which="both", labelbottom=False, **bottom_kw)
-            if self.xaxis.offsetText.get_position()[1] == 0:
-                self.xaxis.offsetText.set_visible(False)
-
-    def _label_outer_xaxis(self, *, skip_non_rectangular_axes,
-                           remove_inner_ticks=False):
-        # see documentation in label_outer.
-        if skip_non_rectangular_axes and not isinstance(self.patch,
-                                                        mpl.patches.Rectangle):
-            return
-        ss = self._get_subplotspec_with_optional_colorbar()
-        if ss is None:
-            return
-
-        # Detect outer edges using standard GridSpec rules
-        is_top = ss.is_first_row()
-        is_bottom = ss.is_last_row()
-
-        # Apply config
-        self._apply_label_outer_xaxis_config(is_bottom, is_top, remove_inner_ticks)
-
-    def _apply_label_outer_yaxis_config(
-        self, is_left, is_right, remove_inner_ticks=False
-    ):
-        """Apply the outer label configuration for the y-axis."""
-        label_position = self.yaxis.get_label_position()
-        if not is_left:  # Remove left label/ticklabels/offsettext.
-            if label_position == "left":
-                self.set_ylabel("")
-            left_kw = {'left': False} if remove_inner_ticks else {}
-            self.yaxis.set_tick_params(
-                which="both", labelleft=False, **left_kw)
-            if self.yaxis.offsetText.get_position()[0] == 0:
-                self.yaxis.offsetText.set_visible(False)
-
-        if not is_right:  # Remove right label/ticklabels/offsettext.
-            if label_position == "right":
-                self.set_ylabel("")
-            right_kw = {'right': False} if remove_inner_ticks else {}
-            self.yaxis.set_tick_params(
-                which="both", labelright=False, **right_kw)
-            if self.yaxis.offsetText.get_position()[0] == 1:
-                self.yaxis.offsetText.set_visible(False)
-
-    def _label_outer_yaxis(self, *, skip_non_rectangular_axes,
-                           remove_inner_ticks=False):
-        # see documentation in label_outer.
-        if skip_non_rectangular_axes and not isinstance(self.patch,
-                                                        mpl.patches.Rectangle):
-            return
-        ss = self._get_subplotspec_with_optional_colorbar()
-        if ss is None:
-            return
-
-        # Detect outer edges using standard GridSpec rules
-        is_left = ss.is_first_col()
-        is_right = ss.is_last_col()
-
-        # Apply config
-        self._apply_label_outer_yaxis_config(is_left, is_right, remove_inner_ticks)
-
-    def set_forward_navigation_events(self, forward):
-        """
-        Set how pan/zoom events are forwarded to Axes below this one.
-
-        Parameters
-        ----------
-        forward : bool or "auto"
-            Possible values:
-
-            - True: Forward events to other axes with lower or equal zorder.
-            - False: Events are only executed on this axes.
-            - "auto": Default behaviour (*True* for axes with an invisible
-              patch and *False* otherwise)
-
-        See Also
-        --------
-        matplotlib.axes.Axes.set_navigate
-
-        """
-        self._forward_navigation_events = forward
-
-    def get_forward_navigation_events(self):
-        """Get how pan/zoom events are forwarded to Axes below this one."""
-        return self._forward_navigation_events
-
-
-def _draw_rasterized(figure, artists, renderer):
-    """
-    A helper function for rasterizing the list of artists.
-
-    The bookkeeping to track if we are or are not in rasterizing mode
-    with the mixed-mode backends is relatively complicated and is now
-    handled in the matplotlib.artist.allow_rasterization decorator.
-
-    This helper defines the absolute minimum methods and attributes on a
-    shim class to be compatible with that decorator and then uses it to
-    rasterize the list of artists.
-
-    This is maybe too-clever, but allows us to reuse the same code that is
-    used on normal artists to participate in the "are we rasterizing"
-    accounting.
-
-    Please do not use this outside of the "rasterize below a given zorder"
-    functionality of Axes.
-
-    Parameters
-    ----------
-    figure : matplotlib.figure.Figure
-        The figure all of the artists belong to (not checked).  We need this
-        because we can at the figure level suppress composition and insert each
-        rasterized artist as its own image.
-
-    artists : List[matplotlib.artist.Artist]
-        The list of Artists to be rasterized.  These are assumed to all
-        be in the same Figure.
-
-    renderer : matplotlib.backendbases.RendererBase
-        The currently active renderer
-
-    Returns
-    -------
-    None
-
-    """
-    class _MinimalArtist:
-        def get_rasterized(self):
-            return True
-
-        def get_agg_filter(self):
-            return None
-
-        def __init__(self, figure, artists):
-            self.figure = figure
-            self.artists = artists
-
-        def get_figure(self, root=False):
-            if root:
-                return self.figure.get_figure(root=True)
-            else:
-                return self.figure
-
-        @martist.allow_rasterization
-        def draw(self, renderer):
-            for a in self.artists:
-                a.draw(renderer)
-
-    return _MinimalArtist(figure, artists).draw(renderer)
+    def get_shared_y_axes(self):
+        """Return a reference to the shared axes Grouper object for y axes."""
+        return self._shared_axes["y"]

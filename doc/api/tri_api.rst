@@ -2,9 +2,7 @@
 ``matplotlib.tri``
 ******************
 
-Unstructured triangular grid functions.
-
-.. py:module:: matplotlib.tri
+.. automodule:: matplotlib.tri
 
 .. autoclass:: matplotlib.tri.Triangulation
     :members:
@@ -19,7 +17,7 @@ Unstructured triangular grid functions.
     :show-inheritance:
 
 .. autoclass:: matplotlib.tri.TriInterpolator
-
+   
 .. autoclass:: matplotlib.tri.LinearTriInterpolator
     :members: __call__, gradient
     :show-inheritance:
@@ -32,7 +30,7 @@ Unstructured triangular grid functions.
 
 .. autoclass:: matplotlib.tri.UniformTriRefiner
     :show-inheritance:
-    :members:
+    :members: 
 
 .. autoclass:: matplotlib.tri.TriAnalyzer
-    :members:
+    :members: 

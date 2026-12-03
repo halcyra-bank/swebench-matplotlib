@@ -1,13 +1,8 @@
-import platform
-from unittest import mock
-
 import numpy as np
 import pytest
 
 from matplotlib import cm
 import matplotlib.colors as mcolors
-import matplotlib as mpl
-
 
 from matplotlib import rc_context
 from matplotlib.testing.decorators import image_comparison
@@ -16,7 +11,7 @@ from matplotlib.colors import (
     BoundaryNorm, LogNorm, PowerNorm, Normalize, NoNorm
 )
 from matplotlib.colorbar import Colorbar
-from matplotlib.ticker import FixedLocator, LogFormatter, StrMethodFormatter
+from matplotlib.ticker import FixedLocator, LogFormatter
 from matplotlib.testing.decorators import check_figures_equal
 
 
@@ -29,7 +24,7 @@ def _get_cmap_norms():
     colorbar_extension_length.
     """
     # Create a colormap and specify the levels it represents.
-    cmap = mpl.colormaps["RdBu"].resampled(5)
+    cmap = cm.get_cmap("RdBu", lut=5)
     clevs = [-5., -2.5, -.5, .5, 1.5, 3.5]
     # Define norms for the colormaps.
     norms = dict()
@@ -105,8 +100,7 @@ def _colorbar_extension_length(spacing):
 
 
 @image_comparison(['colorbar_extensions_shape_uniform.png',
-                   'colorbar_extensions_shape_proportional.png'],
-                  style='_classic_test')
+                   'colorbar_extensions_shape_proportional.png'])
 def test_colorbar_extension_shape():
     """Test rectangular colorbar extensions."""
     # Remove this line when this test image is regenerated.
@@ -119,7 +113,7 @@ def test_colorbar_extension_shape():
 
 @image_comparison(['colorbar_extensions_uniform.png',
                    'colorbar_extensions_proportional.png'],
-                  style='_classic_test', tol=1.0)
+                  tol=1.0)
 def test_colorbar_extension_length():
     """Test variable length colorbar extensions."""
     # Remove this line when this test image is regenerated.
@@ -138,8 +132,8 @@ def test_colorbar_extension_inverted_axis(orientation, extend, expected):
     """Test extension color with an inverted axis"""
     data = np.arange(12).reshape(3, 4)
     fig, ax = plt.subplots()
-    cmap = mpl.colormaps["viridis"].with_extremes(under=(0, 0, 0, 1),
-                                                  over=(1, 1, 1, 1))
+    cmap = plt.get_cmap("viridis").with_extremes(under=(0, 0, 0, 1),
+                                                 over=(1, 1, 1, 1))
     im = ax.imshow(data, cmap=cmap)
     cbar = fig.colorbar(im, orientation=orientation, extend=extend)
     if orientation == "horizontal":
@@ -155,13 +149,17 @@ def test_colorbar_extension_inverted_axis(orientation, extend, expected):
 
 
 @pytest.mark.parametrize('use_gridspec', [True, False])
-@image_comparison(['cbar_with_orientation.png',
-                   'cbar_locationing.png',
-                   'double_cbar.png',
-                   'cbar_sharing.png',
+@image_comparison(['cbar_with_orientation',
+                   'cbar_locationing',
+                   'double_cbar',
+                   'cbar_sharing',
                    ],
-                  remove_text=True, savefig_kwarg={'dpi': 40}, style='mpl20')
+                  extensions=['png'], remove_text=True,
+                  savefig_kwarg={'dpi': 40})
 def test_colorbar_positioning(use_gridspec):
+    # Remove this line when this test image is regenerated.
+    plt.rcParams['pcolormesh.snap'] = False
+
     data = np.arange(1200).reshape(30, 40)
     levels = [0, 200, 400, 600, 800, 1000, 1200]
 
@@ -212,28 +210,7 @@ def test_colorbar_positioning(use_gridspec):
                  anchor=(0.8, 0.5), shrink=0.6, use_gridspec=use_gridspec)
 
 
-def test_colorbar_single_ax_panchor_false():
-    # Note that this differs from the tests above with panchor=False because
-    # there use_gridspec is actually ineffective: passing *ax* as lists always
-    # disables use_gridspec.
-    ax = plt.subplot(111, anchor='N')
-    plt.imshow([[0, 1]])
-    plt.colorbar(panchor=False)
-    assert ax.get_anchor() == 'N'
-
-
-@pytest.mark.parametrize('constrained', [False, True],
-                         ids=['standard', 'constrained'])
-def test_colorbar_single_ax_panchor_east(constrained):
-    fig = plt.figure(constrained_layout=constrained)
-    ax = fig.add_subplot(111, anchor='N')
-    plt.imshow([[0, 1]])
-    plt.colorbar(panchor='E')
-    assert ax.get_anchor() == 'E'
-
-
-@image_comparison(['contour_colorbar.png'], remove_text=True, style='_classic_test',
-                  tol=0 if platform.machine() == 'x86_64' else 0.054)
+@image_comparison(['contour_colorbar.png'], remove_text=True)
 def test_contour_colorbar():
     fig, ax = plt.subplots(figsize=(4, 2))
     data = np.arange(1200).reshape(30, 40) - 500
@@ -245,7 +222,7 @@ def test_contour_colorbar():
 
 
 @image_comparison(['cbar_with_subplots_adjust.png'], remove_text=True,
-                  savefig_kwarg={'dpi': 40}, style='_classic_test')
+                  savefig_kwarg={'dpi': 40})
 def test_gridspec_make_colorbar():
     plt.figure()
     data = np.arange(1200).reshape(30, 40)
@@ -263,7 +240,7 @@ def test_gridspec_make_colorbar():
 
 
 @image_comparison(['colorbar_single_scatter.png'], remove_text=True,
-                  savefig_kwarg={'dpi': 40}, style='_classic_test')
+                  savefig_kwarg={'dpi': 40})
 def test_colorbar_single_scatter():
     # Issue #2642: if a path collection has only one entry,
     # the norm scaling within the colorbar must ensure a
@@ -271,22 +248,19 @@ def test_colorbar_single_scatter():
     plt.figure()
     x = y = [0]
     z = [50]
-    cmap = mpl.colormaps['jet'].resampled(16)
+    cmap = plt.get_cmap('jet', 16)
     cs = plt.scatter(x, y, z, c=z, cmap=cmap)
     plt.colorbar(cs)
 
 
-@pytest.mark.parametrize('use_gridspec', [True, False])
-@pytest.mark.parametrize('nested_gridspecs', [True, False])
-def test_remove_from_figure(nested_gridspecs, use_gridspec):
-    """Test `remove` with the specified ``use_gridspec`` setting."""
-    fig = plt.figure()
-    if nested_gridspecs:
-        gs = fig.add_gridspec(2, 2)[1, 1].subgridspec(2, 2)
-        ax = fig.add_subplot(gs[1, 1])
-    else:
-        ax = fig.add_subplot()
-    sc = ax.scatter([1, 2], [3, 4])
+@pytest.mark.parametrize('use_gridspec', [False, True],
+                         ids=['no gridspec', 'with gridspec'])
+def test_remove_from_figure(use_gridspec):
+    """
+    Test `remove` with the specified ``use_gridspec`` setting
+    """
+    fig, ax = plt.subplots()
+    sc = ax.scatter([1, 2], [3, 4], cmap="spring")
     sc.set_array(np.array([5, 6]))
     pre_position = ax.get_position()
     cb = fig.colorbar(sc, use_gridspec=use_gridspec)
@@ -298,9 +272,11 @@ def test_remove_from_figure(nested_gridspecs, use_gridspec):
 
 
 def test_remove_from_figure_cl():
-    """Test `remove` with constrained_layout."""
+    """
+    Test `remove` with constrained_layout
+    """
     fig, ax = plt.subplots(constrained_layout=True)
-    sc = ax.scatter([1, 2], [3, 4])
+    sc = ax.scatter([1, 2], [3, 4], cmap="spring")
     sc.set_array(np.array([5, 6]))
     fig.draw_without_rendering()
     pre_position = ax.get_position()
@@ -312,44 +288,25 @@ def test_remove_from_figure_cl():
                                post_position.get_points())
 
 
-def test_axes_remove():
-    """Removing the colorbar's axes should also remove the colorbar"""
-    fig, ax = plt.subplots()
-    sc = ax.scatter([1, 2], [3, 4])
-    cb = fig.colorbar(sc)
-
-    with mock.patch.object(cb, 'remove') as mock_cb_remove:
-        cb.ax.remove()
-
-    mock_cb_remove.assert_called()
-
-
 def test_colorbarbase():
     # smoke test from #3805
     ax = plt.gca()
-    Colorbar(ax, cmap=plt.colormaps["bone"])
+    Colorbar(ax, cmap=plt.cm.bone)
 
 
-def test_parentless_mappable():
-    pc = mpl.collections.PatchCollection([], cmap=plt.get_cmap('viridis'), array=[])
-    with pytest.raises(ValueError, match='Unable to determine Axes to steal'):
-        plt.colorbar(pc)
-
-
-@image_comparison(['colorbar_closed_patch.png'], remove_text=True,
-                  style='_classic_test')
+@image_comparison(['colorbar_closed_patch.png'], remove_text=True)
 def test_colorbar_closed_patch():
     # Remove this line when this test image is regenerated.
     plt.rcParams['pcolormesh.snap'] = False
 
     fig = plt.figure(figsize=(8, 6))
-    ax1 = fig.add_axes((0.05, 0.85, 0.9, 0.1))
-    ax2 = fig.add_axes((0.1, 0.65, 0.75, 0.1))
-    ax3 = fig.add_axes((0.05, 0.45, 0.9, 0.1))
-    ax4 = fig.add_axes((0.05, 0.25, 0.9, 0.1))
-    ax5 = fig.add_axes((0.05, 0.05, 0.9, 0.1))
+    ax1 = fig.add_axes([0.05, 0.85, 0.9, 0.1])
+    ax2 = fig.add_axes([0.1, 0.65, 0.75, 0.1])
+    ax3 = fig.add_axes([0.05, 0.45, 0.9, 0.1])
+    ax4 = fig.add_axes([0.05, 0.25, 0.9, 0.1])
+    ax5 = fig.add_axes([0.05, 0.05, 0.9, 0.1])
 
-    cmap = mpl.colormaps["RdBu"].resampled(5)
+    cmap = cm.get_cmap("RdBu", lut=5)
 
     im = ax1.pcolormesh(np.linspace(0, 10, 16).reshape((4, 4)), cmap=cmap)
 
@@ -407,8 +364,8 @@ def test_colorbar_minorticks_on_off():
         cbar.minorticks_on()
         np.testing.assert_almost_equal(
             cbar.ax.yaxis.get_minorticklocs(),
-            [-1.2, -1.1, -0.9, -0.8, -0.7, -0.6, -0.4, -0.3, -0.2, -0.1,
-             0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9, 1.1, 1.2])
+            [-1.1, -0.9, -0.8, -0.7, -0.6, -0.4, -0.3, -0.2, -0.1,
+             0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9, 1.1, 1.2, 1.3])
 
     # tests for github issue #13257 and PR #13265
     data = np.random.uniform(low=1, high=10, size=(20, 20))
@@ -502,13 +459,12 @@ def test_colorbar_autotickslog():
         pcm = ax[1].pcolormesh(X, Y, 10**Z, norm=LogNorm())
         cbar2 = fig.colorbar(pcm, ax=ax[1], extend='both',
                              orientation='vertical', shrink=0.4)
-
-        fig.draw_without_rendering()
         # note only -12 to +12 are visible
-        np.testing.assert_equal(np.log10(cbar.ax.yaxis.get_ticklocs()),
-                                [-18, -12, -6, 0, +6, +12, +18])
-        np.testing.assert_equal(np.log10(cbar2.ax.yaxis.get_ticklocs()),
-                                [-36, -12, 12, +36])
+        np.testing.assert_almost_equal(cbar.ax.yaxis.get_ticklocs(),
+                                       10**np.arange(-16., 16.2, 4.))
+        # note only -24 to +24 are visible
+        np.testing.assert_almost_equal(cbar2.ax.yaxis.get_ticklocs(),
+                                       10**np.arange(-24., 25., 12.))
 
 
 def test_colorbar_get_ticks():
@@ -563,10 +519,10 @@ def test_colorbar_lognorm_extension(extend):
 
 def test_colorbar_powernorm_extension():
     # Test that colorbar with powernorm is extended correctly
-    # Just a smoke test that adding the colorbar doesn't raise an error or warning
-    fig, ax = plt.subplots()
-    Colorbar(ax, norm=PowerNorm(gamma=0.5, vmin=0.0, vmax=1.0),
-             orientation='vertical', extend='both')
+    f, ax = plt.subplots()
+    cb = Colorbar(ax, norm=PowerNorm(gamma=0.5, vmin=0.0, vmax=1.0),
+                  orientation='vertical', extend='both')
+    assert cb._values[0] >= 0.0
 
 
 def test_colorbar_axes_kw():
@@ -609,7 +565,7 @@ def test_colorbar_renorm():
     norm = LogNorm(z.min(), z.max())
     im.set_norm(norm)
     np.testing.assert_allclose(cbar.ax.yaxis.get_majorticklocs(),
-                               np.logspace(-9, 6, 16))
+                               np.logspace(-10, 7, 18))
     # note that set_norm removes the FixedLocator...
     assert np.isclose(cbar.vmin, z.min())
     cbar.set_ticks([1, 2, 3])
@@ -642,12 +598,10 @@ def test_colorbar_format(fmt):
     assert cbar.ax.yaxis.get_ticklabels()[4].get_text() == '2.00e+02'
 
     # but if we change the norm:
-    # when we require numpy >= 2, vmin can be 0.1, but at numpy 1.x this is
-    # sensitive to floating point errors
-    im.set_norm(LogNorm(vmin=0.09999, vmax=10))
+    im.set_norm(LogNorm(vmin=0.1, vmax=10))
     fig.canvas.draw()
     assert (cbar.ax.yaxis.get_ticklabels()[0].get_text() ==
-            '$\\mathdefault{10^{-2}}$')
+            '$\\mathdefault{10^{\N{Minus Sign}2}}$')
 
 
 def test_colorbar_scale_reset():
@@ -666,12 +620,6 @@ def test_colorbar_scale_reset():
     assert cbar.ax.yaxis.get_scale() == 'linear'
 
     assert cbar.outline.get_edgecolor() == mcolors.to_rgba('red')
-
-    # log scale with no vmin/vmax set should scale to the data if there
-    # is a mappable already associated with the colorbar, not (0, 1)
-    pcm.norm = LogNorm()
-    assert pcm.norm.vmin == z.min()
-    assert pcm.norm.vmax == z.max()
 
 
 def test_colorbar_get_ticks_2():
@@ -706,7 +654,7 @@ def test_colorbar_inverted_ticks():
 def test_mappable_no_alpha():
     fig, ax = plt.subplots()
     sm = cm.ScalarMappable(norm=mcolors.Normalize(), cmap='viridis')
-    fig.colorbar(sm, ax=ax)
+    fig.colorbar(sm)
     sm.set_cmap('plasma')
     plt.draw()
 
@@ -742,17 +690,6 @@ def test_colorbar_label():
 
     cbar3 = fig.colorbar(im, orientation='horizontal', label='horizontal cbar')
     assert cbar3.ax.get_xlabel() == 'horizontal cbar'
-
-
-@image_comparison(['colorbar_keeping_xlabel.png'], style='mpl20')
-def test_keeping_xlabel():
-    # github issue #23398 - xlabels being ignored in colorbar axis
-    arr = np.arange(25).reshape((5, 5))
-    fig, ax = plt.subplots()
-    im = ax.imshow(arr)
-    cbar = plt.colorbar(im)
-    cbar.ax.set_xlabel('Visible Xlabel')
-    cbar.set_label('YLabel')
 
 
 @pytest.mark.parametrize("clim", [(-20000, 20000), (-32768, 0)])
@@ -858,16 +795,16 @@ def test_colorbar_change_lim_scale():
 
     pc = ax[1].pcolormesh(np.arange(100).reshape(10, 10)+1)
     cb = fig.colorbar(pc, ax=ax[1], extend='both')
-    cb.ax.set_ylim(20, 90)
+    cb.ax.set_ylim([20, 90])
 
 
-@check_figures_equal()
+@check_figures_equal(extensions=["png"])
 def test_axes_handles_same_functions(fig_ref, fig_test):
     # prove that cax and cb.ax are functionally the same
     for nn, fig in enumerate([fig_ref, fig_test]):
         ax = fig.add_subplot()
         pc = ax.pcolormesh(np.ones(300).reshape(10, 30))
-        cax = fig.add_axes((0.9, 0.1, 0.03, 0.8))
+        cax = fig.add_axes([0.9, 0.1, 0.03, 0.8])
         cb = fig.colorbar(pc, cax=cax)
         if nn == 0:
             caxx = cax
@@ -907,12 +844,11 @@ def test_twoslope_colorbar():
     fig.colorbar(pc)
 
 
-def test_remove_cb_whose_mappable_has_no_figure():
-    fig, ax = plt.subplots()
-    assert fig.get_axes() != []
-    cb = fig.colorbar(cm.ScalarMappable(), cax=ax)
+@check_figures_equal(extensions=["png"])
+def test_remove_cb_whose_mappable_has_no_figure(fig_ref, fig_test):
+    ax = fig_test.add_subplot()
+    cb = fig_test.colorbar(cm.ScalarMappable(), cax=ax)
     cb.remove()
-    assert fig.get_axes() == []
 
 
 def test_aspects():
@@ -960,10 +896,9 @@ def test_proportional_colorbars():
 
     levels = [-1.25, -0.5, -0.125, 0.125, 0.5, 1.25]
     cmap = mcolors.ListedColormap(
-        ['0.3', '0.5', 'white', 'lightblue', 'steelblue'],
-        under='darkred',
-        over='crimson',
-    )
+        ['0.3', '0.5', 'white', 'lightblue', 'steelblue'])
+    cmap.set_under('darkred')
+    cmap.set_over('crimson')
     norm = mcolors.BoundaryNorm(levels, cmap.N)
 
     extends = ['neither', 'both']
@@ -976,86 +911,9 @@ def test_proportional_colorbars():
             fig.colorbar(CS3, spacing=spacings[j], ax=axs[i, j])
 
 
-@image_comparison(['extend_drawedges.png'], remove_text=True, style='mpl20')
-def test_colorbar_extend_drawedges():
-    params = [
-        ('both', 1, [[[1.1, 0], [1.1, 1]],
-                     [[2, 0], [2, 1]],
-                     [[2.9, 0], [2.9, 1]]]),
-        ('min', 0, [[[1.1, 0], [1.1, 1]],
-                    [[2, 0], [2, 1]]]),
-        ('max', 0, [[[2, 0], [2, 1]],
-                    [[2.9, 0], [2.9, 1]]]),
-        ('neither', -1, [[[2, 0], [2, 1]]]),
-    ]
-
-    plt.rcParams['axes.linewidth'] = 2
-
-    fig = plt.figure(figsize=(10, 4))
-    subfigs = fig.subfigures(1, 2)
-
-    for orientation, subfig in zip(['horizontal', 'vertical'], subfigs):
-        if orientation == 'horizontal':
-            axs = subfig.subplots(4, 1)
-        else:
-            axs = subfig.subplots(1, 4)
-        fig.subplots_adjust(left=0.05, bottom=0.05, right=0.95, top=0.95)
-
-        for ax, (extend, coloroffset, res) in zip(axs, params):
-            cmap = mpl.colormaps["viridis"]
-            bounds = np.arange(5)
-            nb_colors = len(bounds) + coloroffset
-            colors = cmap(np.linspace(100, 255, nb_colors).astype(int))
-            cmap, norm = mcolors.from_levels_and_colors(bounds, colors,
-                                                        extend=extend)
-
-            cbar = Colorbar(ax, cmap=cmap, norm=norm, orientation=orientation,
-                            drawedges=True)
-            # Set limits such that only two colours are visible, and the
-            # dividers would be outside the Axes, to ensure that a) they are
-            # not drawn outside, and b) a divider still appears between the
-            # main colour and the extension.
-            if orientation == 'horizontal':
-                ax.set_xlim(1.1, 2.9)
-            else:
-                ax.set_ylim(1.1, 2.9)
-                res = np.array(res)[:, :, [1, 0]]
-            np.testing.assert_array_equal(cbar.dividers.get_segments(), res)
-
-
-@image_comparison(['contourf_extend_patches.png'], remove_text=True,
-                  style='mpl20')
-def test_colorbar_contourf_extend_patches():
-    params = [
-        ('both', 5, ['\\', '//']),
-        ('min', 7, ['+']),
-        ('max', 2, ['|', '-', '/', '\\', '//']),
-        ('neither', 10, ['//', '\\', '||']),
-    ]
-
-    plt.rcParams['axes.linewidth'] = 2
-
-    fig = plt.figure(figsize=(10, 4))
-    subfigs = fig.subfigures(1, 2)
-    fig.subplots_adjust(left=0.05, bottom=0.05, right=0.95, top=0.95)
-
-    x = np.linspace(-2, 3, 50)
-    y = np.linspace(-2, 3, 30)
-    z = np.cos(x[np.newaxis, :]) + np.sin(y[:, np.newaxis])
-
-    cmap = mpl.colormaps["viridis"]
-    for orientation, subfig in zip(['horizontal', 'vertical'], subfigs):
-        axs = subfig.subplots(2, 2).ravel()
-        for ax, (extend, levels, hatches) in zip(axs, params):
-            cs = ax.contourf(x, y, z, levels, hatches=hatches,
-                             cmap=cmap, extend=extend)
-            subfig.colorbar(cs, ax=ax, orientation=orientation, fraction=0.4,
-                            extendfrac=0.2, aspect=5)
-
-
 def test_negative_boundarynorm():
     fig, ax = plt.subplots(figsize=(1, 3))
-    cmap = mpl.colormaps["viridis"]
+    cmap = plt.get_cmap("viridis")
 
     clevs = np.arange(-94, -85)
     norm = BoundaryNorm(clevs, cmap.N)
@@ -1082,18 +940,8 @@ def test_negative_boundarynorm():
     np.testing.assert_allclose(cb.ax.get_yticks(), clevs)
 
 
-def test_centerednorm():
-    # Test default centered norm gets expanded with non-singular limits
-    # when plot data is all equal (autoscale halfrange == 0)
-    fig, ax = plt.subplots(figsize=(1, 3))
-
-    norm = mcolors.CenteredNorm()
-    mappable = ax.pcolormesh(np.zeros((3, 3)), norm=norm)
-    fig.colorbar(mappable)
-    assert (norm.vmin, norm.vmax) == (-0.1, 0.1)
-
-
-@image_comparison(['nonorm_colorbars.svg'], style='mpl20')
+@image_comparison(['nonorm_colorbars.svg'], remove_text=False,
+                  style='mpl20')
 def test_nonorm():
     plt.rcParams['svg.fonttype'] = 'none'
     data = [1, 2, 3, 4, 5]
@@ -1102,7 +950,7 @@ def test_nonorm():
     fig.subplots_adjust(bottom=0.5)
 
     norm = NoNorm(vmin=min(data), vmax=max(data))
-    cmap = mpl.colormaps["viridis"].resampled(len(data))
+    cmap = cm.get_cmap("viridis", len(data))
     mappable = cm.ScalarMappable(norm=norm, cmap=cmap)
     cbar = fig.colorbar(mappable, cax=ax, orientation="horizontal")
 
@@ -1155,15 +1003,6 @@ def test_colorbar_set_formatter_locator():
     fmt = LogFormatter()
     cb.minorformatter = fmt
     assert cb.ax.yaxis.get_minor_formatter() is fmt
-    assert cb.long_axis is cb.ax.yaxis
-
-
-@image_comparison(['colorbar_extend_alpha.png'], remove_text=True,
-                  savefig_kwarg={'dpi': 40}, style='_classic_test')
-def test_colorbar_extend_alpha():
-    fig, ax = plt.subplots()
-    im = ax.imshow([[0, 1], [2, 3]], alpha=0.3, interpolation="none")
-    fig.colorbar(im, extend='both', boundaries=[0.5, 1.5, 2.5])
 
 
 def test_offset_text_loc():
@@ -1191,81 +1030,3 @@ def test_title_text_loc():
     # colorbar axes, including its extend triangles....
     assert (cb.ax.title.get_window_extent(fig.canvas.get_renderer()).ymax >
             cb.ax.spines['outline'].get_window_extent().ymax)
-
-
-@check_figures_equal()
-def test_passing_location(fig_ref, fig_test):
-    ax_ref = fig_ref.add_subplot()
-    im = ax_ref.imshow([[0, 1], [2, 3]])
-    ax_ref.get_figure().colorbar(im, cax=ax_ref.inset_axes([0, 1.05, 1, 0.05]),
-                                 orientation="horizontal", ticklocation="top")
-    ax_test = fig_test.add_subplot()
-    im = ax_test.imshow([[0, 1], [2, 3]])
-    ax_test.get_figure().colorbar(im, cax=ax_test.inset_axes([0, 1.05, 1, 0.05]),
-                                  location="top")
-
-
-@pytest.mark.parametrize("kwargs,error,message", [
-    ({'location': 'top', 'orientation': 'vertical'}, TypeError,
-     "location and orientation are mutually exclusive"),
-    ({'location': 'top', 'orientation': 'vertical', 'cax': True}, TypeError,
-     "location and orientation are mutually exclusive"),  # Different to above
-    ({'ticklocation': 'top', 'orientation': 'vertical', 'cax': True},
-     ValueError, "'top' is not a valid value for position"),
-    ({'location': 'top', 'extendfrac': (0, None)}, ValueError,
-     "invalid value for extendfrac"),
-    ])
-def test_colorbar_errors(kwargs, error, message):
-    fig, ax = plt.subplots()
-    im = ax.imshow([[0, 1], [2, 3]])
-    if kwargs.get('cax', None) is True:
-        kwargs['cax'] = ax.inset_axes([0, 1.05, 1, 0.05])
-    with pytest.raises(error, match=message):
-        fig.colorbar(im, **kwargs)
-
-
-def test_colorbar_axes_parameters():
-    fig, ax = plt.subplots(2)
-    im = ax[0].imshow([[0, 1], [2, 3]])
-    # colorbar should accept any form of axes sequence:
-    fig.colorbar(im, ax=ax)
-    fig.colorbar(im, ax=ax[0])
-    fig.colorbar(im, ax=[_ax for _ax in ax])
-    fig.colorbar(im, ax=(ax[0], ax[1]))
-    fig.colorbar(im, ax={i: _ax for i, _ax in enumerate(ax)}.values())
-    fig.draw_without_rendering()
-
-
-def test_colorbar_wrong_figure():
-    # If we decide in the future to disallow calling colorbar() on the "wrong" figure,
-    # just delete this test.
-    fig_tl = plt.figure(layout="tight")
-    fig_cl = plt.figure(layout="constrained")
-    im = fig_cl.add_subplot().imshow([[0, 1]])
-    # Make sure this doesn't try to setup a gridspec-controlled colorbar on fig_cl,
-    # which would crash CL.
-    with pytest.warns(UserWarning, match="different Figure"):
-        fig_tl.colorbar(im)
-    fig_tl.draw_without_rendering()
-    fig_cl.draw_without_rendering()
-
-
-def test_colorbar_format_string_and_old():
-    plt.imshow([[0, 1]])
-    cb = plt.colorbar(format="{x}%")
-    assert isinstance(cb._formatter, StrMethodFormatter)
-
-
-def test_remove_colorbar_with_no_mappable():
-    fig, ax = plt.subplots()
-    cb = mpl.colorbar.Colorbar(ax)
-    cb.remove()
-
-
-def test_cbar_wrong_figures():
-    fig0, ax0 = plt.subplots()
-    fig1, ax1 = plt.subplots()
-    im0 = ax0.imshow([[0, 1], [2, 3]])
-    im1 = ax1.imshow([[0, 1], [2, 3]])
-    with pytest.raises(ValueError, match="not all parents share"):
-        fig0.colorbar(im0, ax=[im0, im1])

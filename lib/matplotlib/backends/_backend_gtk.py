@@ -9,17 +9,21 @@ import matplotlib as mpl
 from matplotlib import _api, backend_tools, cbook
 from matplotlib._pylab_helpers import Gcf
 from matplotlib.backend_bases import (
-    _Backend, FigureCanvasBase, FigureManagerBase, NavigationToolbar2,
-    TimerBase)
+    _Backend, FigureManagerBase, NavigationToolbar2, TimerBase)
 from matplotlib.backend_tools import Cursors
 
 # The GTK3/GTK4 backends will have already called `gi.require_version` to set
 # the desired GTK.
-from gi.repository import Gdk, Gio, GLib, Gtk, GdkPixbuf
+from gi.repository import Gdk, Gio, GLib, Gtk
 
 
 _log = logging.getLogger(__name__)
-_application = None  # Placeholder
+
+backend_version = "%s.%s.%s" % (
+    Gtk.get_major_version(), Gtk.get_minor_version(), Gtk.get_micro_version())
+
+# Placeholder
+_application = None
 
 
 def _shutdown_application(app):
@@ -61,7 +65,7 @@ def _create_application():
 
 
 def mpl_to_gtk_cursor_name(mpl_cursor):
-    return _api.getitem_checked({
+    return _api.check_getitem({
         Cursors.MOVE: "move",
         Cursors.HAND: "pointer",
         Cursors.POINTER: "default",
@@ -108,10 +112,6 @@ class TimerGTK(TimerBase):
             return False
 
 
-class _FigureCanvasGTK(FigureCanvasBase):
-    _timer_cls = TimerGTK
-
-
 class _FigureManagerGTK(FigureManagerBase):
     """
     Attributes
@@ -137,12 +137,10 @@ class _FigureManagerGTK(FigureManagerBase):
         super().__init__(canvas, num)
 
         if gtk_ver == 3:
+            self.window.set_wmclass("matplotlib", "Matplotlib")
             icon_ext = "png" if sys.platform == "win32" else "svg"
-            small_icon = GdkPixbuf.Pixbuf.new_from_file(
-                str(cbook._get_data_path(f"images/matplotlib_small.{icon_ext}")))
-            large_icon = GdkPixbuf.Pixbuf.new_from_file(
+            self.window.set_icon_from_file(
                 str(cbook._get_data_path(f"images/matplotlib.{icon_ext}")))
-            self.window.set_icon_list([small_icon, large_icon])
 
         self.vbox = Gtk.Box()
         self.vbox.set_property("orientation", Gtk.Orientation.VERTICAL)
@@ -192,26 +190,6 @@ class _FigureManagerGTK(FigureManagerBase):
         self._destroying = True
         self.window.destroy()
         self.canvas.destroy()
-        super().destroy()
-
-    @classmethod
-    def start_main_loop(cls):
-        global _application
-        if _application is None:
-            return
-
-        try:
-            _application.run()  # Quits when all added windows close.
-        except KeyboardInterrupt:
-            # Ensure all windows can process their close event from
-            # _shutdown_application.
-            context = GLib.MainContext.default()
-            while context.pending():
-                context.iteration(True)
-            raise
-        finally:
-            # Running after quit is undefined, so create a new one next time.
-            _application = None
 
     def show(self):
         # show the figure window
@@ -249,8 +227,8 @@ class _FigureManagerGTK(FigureManagerBase):
         width = int(width / self.canvas.device_pixel_ratio)
         height = int(height / self.canvas.device_pixel_ratio)
         if self.toolbar:
-            min_size, nat_size = self.toolbar.get_preferred_size()
-            height += nat_size.height
+            toolbar_size = self.toolbar.size_request()
+            height += toolbar_size.height
         canvas_size = self.canvas.get_allocation()
         if self._gtk_ver >= 4 or canvas_size.width == canvas_size.height == 1:
             # A canvas size of (1, 1) cannot exist in most cases, because
@@ -272,7 +250,7 @@ class _NavigationToolbar2GTK(NavigationToolbar2):
         self.message.set_markup(f'<small>{escaped}</small>')
 
     def draw_rubberband(self, event, x0, y0, x1, y1):
-        height = self.canvas.get_width_height(physical=True)[1]
+        height = self.canvas.figure.bbox.height
         y1 = height - y1
         y0 = height - y0
         rect = [int(val) for val in (x0, y0, x1 - x0, y1 - y0)]
@@ -298,7 +276,7 @@ class _NavigationToolbar2GTK(NavigationToolbar2):
 
     def set_history_buttons(self):
         can_backward = self._nav_stack._pos > 0
-        can_forward = self._nav_stack._pos < len(self._nav_stack) - 1
+        can_forward = self._nav_stack._pos < len(self._nav_stack._elements) - 1
         if 'Back' in self._gtk_ids:
             self._gtk_ids['Back'].set_sensitive(can_backward)
         if 'Forward' in self._gtk_ids:
@@ -317,13 +295,26 @@ class RubberbandGTK(backend_tools.RubberbandBase):
 
 class ConfigureSubplotsGTK(backend_tools.ConfigureSubplotsBase):
     def trigger(self, *args):
-        _NavigationToolbar2GTK.configure_subplots(self, None)
+        _NavigationToolbar2GTK.configure_subplots(
+            self._make_classic_style_pseudo_toolbar(), None)
 
 
 class _BackendGTK(_Backend):
-    backend_version = "{}.{}.{}".format(
-        Gtk.get_major_version(),
-        Gtk.get_minor_version(),
-        Gtk.get_micro_version(),
-    )
-    mainloop = _FigureManagerGTK.start_main_loop
+    @staticmethod
+    def mainloop():
+        global _application
+        if _application is None:
+            return
+
+        try:
+            _application.run()  # Quits when all added windows close.
+        except KeyboardInterrupt:
+            # Ensure all windows can process their close event from
+            # _shutdown_application.
+            context = GLib.MainContext.default()
+            while context.pending():
+                context.iteration(True)
+            raise
+        finally:
+            # Running after quit is undefined, so create a new one next time.
+            _application = None

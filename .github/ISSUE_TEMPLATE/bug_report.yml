@@ -1,4 +1,3 @@
----
 name: Bug Report
 description: Report a bug or issue with Matplotlib.
 title: "[Bug]: "
@@ -7,26 +6,25 @@ body:
     id: summary
     attributes:
       label: Bug summary
-      description: Describe the bug in 1-2 short sentences
+      description:  Describe the bug in 1-2 short sentences 
+      placeholder: 
+      value:
     validations:
       required: true
   - type: textarea
     id: reproduction
     attributes:
       label: Code for reproduction
-      description: >-
-        If possible, please provide a minimum self-contained example.  If you
-        have used generative AI as an aid see
-        https://matplotlib.org/devdocs/devel/contribute.html#restrictions-on-generative-ai-usage
-      placeholder: Paste your code here. This field is automatically formatted as Python code.
-      render: Python
+      description: If possible, please provide a minimum self-contained example. 
+      placeholder: Paste your code here
+      render: python
     validations:
       required: true
   - type: textarea
     id: actual
     attributes:
       label: Actual outcome
-      description: >-
+      description: |
         Paste the output produced by the code provided above, e.g.
         console output, images/videos produced by the code, any relevant screenshots/screencasts, etc.
     validations:
@@ -61,7 +59,7 @@ body:
       required: true
   - type: input
     id: matplotlib-backend
-    attributes:
+    attributes: 
       label: Matplotlib Backend
       description: "From Python prompt: `import matplotlib; print(matplotlib.get_backend())`"
   - type: input
@@ -82,8 +80,6 @@ body:
       options:
         - pip
         - conda
-        - pixi
-        - uv
         - Linux package manager
         - from source (.tar.gz)
         - git checkout

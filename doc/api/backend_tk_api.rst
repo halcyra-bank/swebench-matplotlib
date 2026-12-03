@@ -1,6 +1,5 @@
-******************************************************************************
-``matplotlib.backends.backend_tkagg``, ``matplotlib.backends.backend_tkcairo``
-******************************************************************************
+:mod:`.backend_tkagg`, :mod:`.backend_tkcairo`
+==============================================
 
 .. automodule:: matplotlib.backends.backend_tkagg
    :members:

@@ -33,15 +33,16 @@ Changes for 0.98.x
   are given as a fraction of the font-size. Also, *scatteryoffsets*,
   *fancybox* and *columnspacing* are added as keyword parameters.
 
-  ================   ================
-  Deprecated         New
-  ================   ================
-  pad                borderpad
-  labelsep           labelspacing
-  handlelen          handlelength
-  handlestextsep     handletextpad
-  axespad            borderaxespad
-  ================   ================
+        ================   ================
+        Deprecated         New
+        ================   ================
+        pad                borderpad
+        labelsep           labelspacing
+        handlelen          handlelength
+        handlestextsep     handletextpad
+        axespad            borderaxespad
+        ================   ================
+
 
 * Removed the configobj and experimental traits rc support
 
@@ -86,15 +87,15 @@ Changes for 0.98.x
   :class:`~matplotlib.collections.Collection` base class.
 
 * ``matplotlib.figure.Figure.figurePatch`` renamed
-  ``matplotlib.figure.Figure.patch``;
+  :attr:`matplotlib.figure.Figure.patch`;
   ``matplotlib.axes.Axes.axesPatch`` renamed
-  ``matplotlib.axes.Axes.patch``;
+  :attr:`matplotlib.axes.Axes.patch`;
   ``matplotlib.axes.Axes.axesFrame`` renamed
-  ``matplotlib.axes.Axes.frame``.
+  :attr:`matplotlib.axes.Axes.frame`.
   ``matplotlib.axes.Axes.get_frame``, which returns
-  ``matplotlib.axes.Axes.patch``, is deprecated.
+  :attr:`matplotlib.axes.Axes.patch`, is deprecated.
 
-* Changes in the ``matplotlib.contour.ContourLabeler`` attributes
+* Changes in the :class:`matplotlib.contour.ContourLabeler` attributes
   (:func:`matplotlib.pyplot.clabel` function) so that they all have a
   form like ``.labelAttribute``.  The three attributes that are most
   likely to be used by end users, ``.cl``, ``.cl_xy`` and

@@ -11,10 +11,6 @@ External resources
 Books, chapters and articles
 ============================
 
-* `Scientific Visualization: Python + Matplotlib (2021)
-  <https://hal.inria.fr/hal-03427242/>`_
-  by Nicolas P. Rougier
-
 * `Mastering matplotlib
   <https://www.packtpub.com/product/mastering-matplotlib/9781783987542>`_
   by Duncan M. McGreggor
@@ -54,8 +50,8 @@ Videos
   <https://www.youtube.com/watch?v=3Fp1zn5ao2M&feature=plcp>`_ by Eric Jones
 
 * `Anatomy of Matplotlib
-  <https://www.youtube.com/watch?v=6gdNUDs6QPc>`_
-  by Benjamin Root and Hannah Aizenman
+  <https://conference.scipy.org/scipy2013/tutorial_detail.php?id=103>`_
+  by Benjamin Root
 
 * `Data Visualization Basics with Python (O'Reilly)
   <https://www.oreilly.com/library/view/data-visualization-basics/9781771375573/>`_
@@ -71,7 +67,11 @@ Videos
 Tutorials
 =========
 
-* `Matplotlib tutorial <https://github.com/rougier/matplotlib-tutorial>`_
+
+* `The Python Graph Gallery <https://www.python-graph-gallery.com>`_
+  by Yan Holtz
+  
+* `Matplotlib tutorial <https://www.labri.fr/perso/nrougier/teaching/matplotlib/>`_
   by Nicolas P. Rougier
 
 * `Anatomy of Matplotlib - IPython Notebooks
@@ -81,17 +81,3 @@ Tutorials
 * `Beyond the Basics: Data Visualization in Python
   <https://github.com/stefmolin/python-data-viz-workshop>`_
   by Stefanie Molin
-
-* `Matplotlib Journey: Interactive Online Course
-  <https://www.matplotlib-journey.com/>`_
-  by Yan Holtz and Joseph Barbier
-
-=========
-Galleries
-=========
-
-* `Past winners for JDH plotting contest <https://jhepc.github.io/gallery.html>`_
-  by Nelle Varoquaux
-
-* `The Python Graph Gallery <https://www.python-graph-gallery.com>`_
-  by Yan Holtz
