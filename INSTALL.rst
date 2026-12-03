@@ -1,1 +1,1 @@
-See doc/install/index.rst
+See doc/users/installing/index.rst

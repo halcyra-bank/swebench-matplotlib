@@ -1,18 +1,17 @@
 """
 ================
-Axes zoom effect
+Axes Zoom Effect
 ================
 
 """
 
 import matplotlib.pyplot as plt
 
-from matplotlib.transforms import Bbox, TransformedBbox, blended_transform_factory
-from mpl_toolkits.axes_grid1.inset_locator import (
-    BboxConnector,
-    BboxConnectorPatch,
-    BboxPatch,
-)
+from matplotlib.transforms import (Bbox, TransformedBbox,
+                                   blended_transform_factory)
+from mpl_toolkits.axes_grid1.inset_locator import (BboxConnector,
+                                                   BboxConnectorPatch,
+                                                   BboxPatch)
 
 
 def connect_bbox(bbox1, bbox2,
@@ -43,17 +42,17 @@ def connect_bbox(bbox1, bbox2,
 
 def zoom_effect01(ax1, ax2, xmin, xmax, **kwargs):
     """
-    Connect *ax1* and *ax2*. The *xmin*-to-*xmax* range in both Axes will
+    Connect *ax1* and *ax2*. The *xmin*-to-*xmax* range in both axes will
     be marked.
 
     Parameters
     ----------
     ax1
-        The main Axes.
+        The main axes.
     ax2
-        The zoomed Axes.
+        The zoomed axes.
     xmin, xmax
-        The limits of the colored area in both plot Axes.
+        The limits of the colored area in both plot axes.
     **kwargs
         Arguments passed to the patch constructor.
     """
@@ -81,8 +80,8 @@ def zoom_effect01(ax1, ax2, xmin, xmax, **kwargs):
 
 def zoom_effect02(ax1, ax2, **kwargs):
     """
-    ax1 : the main Axes
-    ax1 : the zoomed Axes
+    ax1 : the main axes
+    ax1 : the zoomed axes
 
     Similar to zoom_effect01.  The xmin & xmax will be taken from the
     ax1.viewLim.
@@ -121,10 +120,3 @@ axs["zoom2"].set(xlim=(2, 3))
 zoom_effect02(axs["zoom2"], axs["main"])
 
 plt.show()
-
-# %%
-# .. tags::
-#
-#    component: subplot
-#    component: transform
-#    level: advanced

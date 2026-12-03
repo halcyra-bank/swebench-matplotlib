@@ -1,64 +1,47 @@
 """
 =======================
-Colorbar Tick labelling
+Colorbar Tick Labelling
 =======================
 
-Vertical colorbars have ticks, tick labels, and labels visible on the *y* axis,
-horizontal colorbars on the *x* axis. The ``ticks`` parameter can be used to
-set the ticks and the ``format`` parameter can be used to format the tick labels
-of the visible colorbar Axes. For further adjustments, the ``yaxis`` or
-``xaxis`` Axes of the colorbar can be retrieved using its ``ax`` property.
+Produce custom labelling for a colorbar.
+
+Contributed by Scott Sinclair
 """
+
 import matplotlib.pyplot as plt
 import numpy as np
+from numpy.random import randn
 
-import matplotlib.ticker as mticker
+from matplotlib import cm
 
 # Fixing random state for reproducibility
-rng = np.random.default_rng(seed=19680801)
+np.random.seed(19680801)
 
 # %%
 # Make plot with vertical (default) colorbar
 
 fig, ax = plt.subplots()
 
-data = rng.standard_normal((250, 250))
+data = np.clip(randn(250, 250), -1, 1)
 
-cax = ax.imshow(data, vmin=-1, vmax=1, cmap='coolwarm')
+cax = ax.imshow(data, cmap=cm.coolwarm)
 ax.set_title('Gaussian noise with vertical colorbar')
 
 # Add colorbar, make sure to specify tick locations to match desired ticklabels
-cbar = fig.colorbar(cax,
-                    ticks=[-1, 0, 1],
-                    format=mticker.FixedFormatter(['< -1', '0', '> 1']),
-                    extend='both'
-                    )
-labels = cbar.ax.get_yticklabels()
-labels[0].set_verticalalignment('top')
-labels[-1].set_verticalalignment('bottom')
+cbar = fig.colorbar(cax, ticks=[-1, 0, 1])
+cbar.ax.set_yticklabels(['< -1', '0', '> 1'])  # vertically oriented colorbar
 
 # %%
 # Make plot with horizontal colorbar
 
 fig, ax = plt.subplots()
 
-data = np.clip(data, -1, 1)
+data = np.clip(randn(250, 250), -1, 1)
 
-cax = ax.imshow(data, cmap='afmhot')
+cax = ax.imshow(data, cmap=cm.afmhot)
 ax.set_title('Gaussian noise with horizontal colorbar')
 
-# Add colorbar and adjust ticks afterwards
-cbar = fig.colorbar(cax, orientation='horizontal')
-cbar.set_ticks(ticks=[-1, 0, 1], labels=['Low', 'Medium', 'High'])
+cbar = fig.colorbar(cax, ticks=[-1, 0, 1], orientation='horizontal')
+cbar.ax.set_xticklabels(['Low', 'Medium', 'High'])  # horizontal colorbar
 
 plt.show()
-
-# %%
-#
-# .. admonition:: References
-#
-#    The use of the following functions, methods, classes and modules is shown
-#    in this example:
-#
-#    - `matplotlib.colorbar.Colorbar.set_ticks`
-#    - `matplotlib.figure.Figure.colorbar` / `matplotlib.pyplot.colorbar`

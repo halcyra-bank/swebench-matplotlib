@@ -1,6 +1,6 @@
 """
 ====================
-Usetex text baseline
+Usetex Baseline Test
 ====================
 
 Comparison of text baselines computed for mathtext and usetex.

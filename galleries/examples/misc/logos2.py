@@ -21,11 +21,10 @@ MPL_BLUE = '#11557c'
 def get_font_properties():
     # The original font is Calibri, if that is not installed, we fall back
     # to Carlito, which is metrically equivalent.
-    if 'calibri' in matplotlib.font_manager.findfont('Calibri:bold').lower():
+    if 'Calibri' in matplotlib.font_manager.findfont('Calibri:bold'):
         return matplotlib.font_manager.FontProperties(family='Calibri',
                                                       weight='bold')
-    # Our website documentation uses Carlito because Calibri is proprietary.
-    if 'carlito' in matplotlib.font_manager.findfont('Carlito:bold').lower():
+    if 'Carlito' in matplotlib.font_manager.findfont('Carlito:bold'):
         print('Original font not found. Falling back to Carlito. '
               'The logo text will not be in the correct font.')
         return matplotlib.font_manager.FontProperties(family='Carlito',
@@ -37,7 +36,7 @@ def get_font_properties():
 
 def create_icon_axes(fig, ax_position, lw_bars, lw_grid, lw_border, rgrid):
     """
-    Create a polar Axes containing the matplotlib radar plot.
+    Create a polar axes containing the matplotlib radar plot.
 
     Parameters
     ----------

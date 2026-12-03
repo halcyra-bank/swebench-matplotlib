@@ -1,3 +1,0 @@
-The ``Axes.ArtistList`` attribute
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-... is deprecated.  Use `.artist.ArtistList` instead.

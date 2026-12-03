@@ -1,7 +1,7 @@
 r"""
-====================
-Using ttf font files
-====================
+===================================
+Using a ttf font file in Matplotlib
+===================================
 
 Although it is usually not a good idea to explicitly point to a single ttf file
 for a font instance, you can do so by passing a `pathlib.Path` instance as the

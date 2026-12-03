@@ -90,7 +90,7 @@ Passing undefined *label_mode* to ``Grid``
 ... is deprecated. This includes `mpl_toolkits.axes_grid1.axes_grid.Grid`,
 `mpl_toolkits.axes_grid1.axes_grid.AxesGrid`, and
 `mpl_toolkits.axes_grid1.axes_grid.ImageGrid` as well as the corresponding
-classes imported from ``mpl_toolkits.axisartist.axes_grid``.
+classes imported from `mpl_toolkits.axisartist.axes_grid`.
 
 Pass ``label_mode='keep'`` instead to get the previous behavior of not modifying labels.
 
@@ -123,7 +123,7 @@ replacement for the ``ContourLabeler.set_label_props(label, text, color)``.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The ``labelFontProps``, ``labelFontSizeList``, and ``labelTextsList``
-attributes of ``ContourLabeler`` have been deprecated.  Use the ``labelTexts``
+attributes of `.ContourLabeler` have been deprecated.  Use the ``labelTexts``
 attribute and the font properties of the corresponding text objects instead.
 
 ``backend_ps.PsBackendHelper`` and ``backend_ps.ps_backend_helper``

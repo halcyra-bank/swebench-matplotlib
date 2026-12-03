@@ -1,6 +1,6 @@
 """
 ======================
-Inches and centimeters
+Inches and Centimeters
 ======================
 
 The example illustrates the ability to override default x and y units (ax1) to

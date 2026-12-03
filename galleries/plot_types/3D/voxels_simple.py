@@ -1,7 +1,7 @@
 """
-=========================
-voxels([x, y, z], filled)
-=========================
+==========================
+3D voxel / volumetric plot
+==========================
 
 See `~mpl_toolkits.mplot3d.axes3d.Axes3D.voxels`.
 """

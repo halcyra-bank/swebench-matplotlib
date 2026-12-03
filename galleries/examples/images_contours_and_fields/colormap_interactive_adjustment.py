@@ -1,6 +1,6 @@
 """
 ========================================
-Interactive adjustment of colormap range
+Interactive Adjustment of Colormap Range
 ========================================
 
 Demonstration of how a colorbar can be used to interactively adjust the

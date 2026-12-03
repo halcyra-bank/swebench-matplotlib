@@ -5,7 +5,7 @@ Rotating a 3D plot
 
 A very simple animation of a rotating 3D plot about all three axes.
 
-See :doc:`wire3d_animation` for another example of animating a 3D plot.
+See :doc:`wire3d_animation_sgskip` for another example of animating a 3D plot.
 
 (This example is skipped when building the documentation gallery because it
 intentionally takes a long time to run)
@@ -13,7 +13,6 @@ intentionally takes a long time to run)
 
 import matplotlib.pyplot as plt
 
-from matplotlib import animation
 from mpl_toolkits.mplot3d import axes3d
 
 fig = plt.figure()
@@ -28,9 +27,8 @@ ax.set_xlabel('x')
 ax.set_ylabel('y')
 ax.set_zlabel('z')
 
-
 # Rotate the axes and update
-def animate(angle):
+for angle in range(0, 360*4 + 1):
     # Normalize the angle to the range [-180, 180] for display
     angle_norm = (angle + 180) % 360 - 180
 
@@ -47,16 +45,7 @@ def animate(angle):
 
     # Update the axis view and title
     ax.view_init(elev, azim, roll)
-    ax.set_title(f'Elevation: {elev}°, Azimuth: {azim}°, Roll: {roll}°')
+    plt.title('Elevation: %d°, Azimuth: %d°, Roll: %d°' % (elev, azim, roll))
 
-
-ani = animation.FuncAnimation(fig, animate, interval=25, frames=360*4)
-
-plt.show()
-
-# %%
-# .. tags::
-#    plot-type: 3D,
-#    component: animation,
-#    level: advanced,
-#    internal: high-bandwidth
+    plt.draw()
+    plt.pause(.001)

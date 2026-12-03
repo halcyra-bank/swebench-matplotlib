@@ -1,11 +1,10 @@
-from ._axes import Axes as Axes
+from ._axes import *
 
-# Backcompat.
-Subplot = Axes
+from ._axes import Axes as Subplot
 
 class _SubplotBaseMeta(type):
     def __instancecheck__(self, obj) -> bool: ...
 
 class SubplotBase(metaclass=_SubplotBaseMeta): ...
 
-def subplot_class_factory[T](cls: type[T]) -> type[T]: ...
+def subplot_class_factory(cls): ...

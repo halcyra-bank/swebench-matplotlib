@@ -1,11 +1,9 @@
-from collections.abc import Iterable, Sequence
-from typing import Any
-
 from matplotlib.backend_bases import RendererBase, GraphicsContextBase
 from matplotlib.path import Path
 from matplotlib.patches import Patch
 from matplotlib.transforms import Transform
 
+from collections.abc import Iterable, Sequence
 from matplotlib.typing import ColorType
 
 class AbstractPathEffect:
@@ -23,7 +21,7 @@ class PathEffectRenderer(RendererBase):
     def __init__(
         self, path_effects: Iterable[AbstractPathEffect], renderer: RendererBase
     ) -> None: ...
-    def copy_with_path_effect(self, path_effects: Iterable[AbstractPathEffect]) -> PathEffectRenderer: ...
+    def copy_with_path_effect(self, path_effects: Iterable[AbstractPathEffect]): ...
     def draw_path(
         self,
         gc: GraphicsContextBase,
@@ -48,14 +46,14 @@ class PathEffectRenderer(RendererBase):
         *args,
         **kwargs
     ) -> None: ...
-    def __getattribute__(self, name: str) -> Any: ...
+    def __getattribute__(self, name: str): ...
 
 class Normal(AbstractPathEffect): ...
 
 class Stroke(AbstractPathEffect):
     def __init__(self, offset: tuple[float, float] = ..., **kwargs) -> None: ...
     # rgbFace becomes non-optional
-    def draw_path(self, renderer: RendererBase, gc: GraphicsContextBase, tpath: Path, affine: Transform, rgbFace: ColorType) -> None: ...  # type: ignore[override]
+    def draw_path(self, renderer: RendererBase, gc: GraphicsContextBase, tpath: Path, affine: Transform, rgbFace: ColorType) -> None: ...  # type: ignore
 
 class withStroke(Stroke): ...
 
@@ -69,7 +67,7 @@ class SimplePatchShadow(AbstractPathEffect):
         **kwargs
     ) -> None: ...
     # rgbFace becomes non-optional
-    def draw_path(self, renderer: RendererBase, gc: GraphicsContextBase, tpath: Path, affine: Transform, rgbFace: ColorType) -> None: ...  # type: ignore[override]
+    def draw_path(self, renderer: RendererBase, gc: GraphicsContextBase, tpath: Path, affine: Transform, rgbFace: ColorType) -> None: ...  # type: ignore
 
 class withSimplePatchShadow(SimplePatchShadow): ...
 
@@ -83,13 +81,13 @@ class SimpleLineShadow(AbstractPathEffect):
         **kwargs
     ) -> None: ...
     # rgbFace becomes non-optional
-    def draw_path(self, renderer: RendererBase, gc: GraphicsContextBase, tpath: Path, affine: Transform, rgbFace: ColorType) -> None: ...  # type: ignore[override]
+    def draw_path(self, renderer: RendererBase, gc: GraphicsContextBase, tpath: Path, affine: Transform, rgbFace: ColorType) -> None: ...  # type: ignore
 
 class PathPatchEffect(AbstractPathEffect):
     patch: Patch
     def __init__(self, offset: tuple[float, float] = ..., **kwargs) -> None: ...
     # rgbFace becomes non-optional
-    def draw_path(self, renderer: RendererBase, gc: GraphicsContextBase, tpath: Path, affine: Transform, rgbFace: ColorType) -> None: ...  # type: ignore[override]
+    def draw_path(self, renderer: RendererBase, gc: GraphicsContextBase, tpath: Path, affine: Transform, rgbFace: ColorType) -> None: ...  # type: ignore
 
 class TickedStroke(AbstractPathEffect):
     def __init__(
@@ -101,6 +99,6 @@ class TickedStroke(AbstractPathEffect):
         **kwargs
     ) -> None: ...
     # rgbFace becomes non-optional
-    def draw_path(self, renderer: RendererBase, gc: GraphicsContextBase, tpath: Path, affine: Transform, rgbFace: ColorType) -> None: ...  # type: ignore[override]
+    def draw_path(self, renderer: RendererBase, gc: GraphicsContextBase, tpath: Path, affine: Transform, rgbFace: ColorType) -> None: ...  # type: ignore
 
 class withTickedStroke(TickedStroke): ...

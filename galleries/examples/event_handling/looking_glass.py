@@ -1,6 +1,6 @@
 """
 =============
-Looking glass
+Looking Glass
 =============
 
 Example using mouse events to simulate a looking glass for inspecting data.

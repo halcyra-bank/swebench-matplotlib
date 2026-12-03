@@ -9,7 +9,8 @@ This example shows how the font tables relate to one another.
 import os
 
 import matplotlib
-from matplotlib.ft2font import FT2Font, Kerning
+from matplotlib.ft2font import (KERNING_DEFAULT, KERNING_UNFITTED,
+                                KERNING_UNSCALED, FT2Font)
 
 font = FT2Font(
     os.path.join(matplotlib.get_data_path(), 'fonts/ttf/DejaVuSans.ttf'))
@@ -30,7 +31,7 @@ code = coded['A']
 glyph = font.load_char(code)
 print(glyph.bbox)
 print(glyphd['A'], glyphd['V'], coded['A'], coded['V'])
-print('AV', font.get_kerning(glyphd['A'], glyphd['V'], Kerning.DEFAULT))
-print('AV', font.get_kerning(glyphd['A'], glyphd['V'], Kerning.UNFITTED))
-print('AV', font.get_kerning(glyphd['A'], glyphd['V'], Kerning.UNSCALED))
-print('AT', font.get_kerning(glyphd['A'], glyphd['T'], Kerning.UNSCALED))
+print('AV', font.get_kerning(glyphd['A'], glyphd['V'], KERNING_DEFAULT))
+print('AV', font.get_kerning(glyphd['A'], glyphd['V'], KERNING_UNFITTED))
+print('AV', font.get_kerning(glyphd['A'], glyphd['V'], KERNING_UNSCALED))
+print('AT', font.get_kerning(glyphd['A'], glyphd['T'], KERNING_UNSCALED))

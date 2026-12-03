@@ -1,11 +1,13 @@
 """
-=============
-pcolor images
-=============
+===========
+Pcolor demo
+===========
 
-`~.Axes.pcolor` generates 2D image-style plots, as illustrated below.
+Generating images with `~.axes.Axes.pcolor`.
+
+Pcolor allows you to generate 2D image-style plots. Below we will show how
+to do so in Matplotlib.
 """
-
 import matplotlib.pyplot as plt
 import numpy as np
 

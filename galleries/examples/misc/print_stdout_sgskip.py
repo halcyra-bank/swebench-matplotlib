@@ -1,7 +1,7 @@
 """
-=====================
-Print image to stdout
-=====================
+============
+Print Stdout
+============
 
 print png to standard out
 

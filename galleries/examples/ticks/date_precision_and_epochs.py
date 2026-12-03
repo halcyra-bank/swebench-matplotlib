@@ -1,6 +1,6 @@
 """
 =========================
-Date precision and epochs
+Date Precision and Epochs
 =========================
 
 Matplotlib can handle `.datetime` objects and `numpy.datetime64` objects using

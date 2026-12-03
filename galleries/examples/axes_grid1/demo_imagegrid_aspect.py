@@ -1,6 +1,6 @@
 """
 =========================================
-ImageGrid cells with a fixed aspect ratio
+Setting a fixed aspect on ImageGrid cells
 =========================================
 """
 

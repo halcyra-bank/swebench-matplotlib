@@ -1,8 +1,5 @@
 import os
-from typing import IO, Literal, overload
-
 from matplotlib.font_manager import FontProperties
-from matplotlib.typing import ColorType
 
 # Re-exported API from _mathtext.
 from ._mathtext import (
@@ -11,19 +8,12 @@ from ._mathtext import (
     get_unicode_index as get_unicode_index,
 )
 
-class MathTextParser[ParseType: (RasterParse, VectorParse)]:
-    @overload
-    def __init__(self: MathTextParser[VectorParse], output: Literal["path"]) -> None: ...
-    @overload
-    def __init__(self: MathTextParser[RasterParse], output: Literal["agg", "raster", "macosx"]) -> None: ...
-    def parse(
-        self,
-        s: str,
-        dpi: float = ...,
-        prop: FontProperties | None = ...,
-        *,
-        antialiased: bool | None = ...,
-    ) -> ParseType: ...
+from typing import IO, Literal
+from matplotlib.typing import ColorType
+
+class MathTextParser:
+    def __init__(self, output: Literal["path", "raster", "macosx"]) -> None: ...
+    def parse(self, s: str, dpi: float = ..., prop: FontProperties | None = ...): ...
 
 def math_to_image(
     s: str,
@@ -33,4 +23,4 @@ def math_to_image(
     format: str | None = ...,
     *,
     color: ColorType | None = ...
-) -> float: ...
+): ...

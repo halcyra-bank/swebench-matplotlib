@@ -15,26 +15,13 @@ from matplotlib.figure import Figure
 from matplotlib.font_manager import FontProperties
 from matplotlib.path import Path
 from matplotlib.texmanager import TexManager
-from matplotlib.text import Text, TextToPath
-from matplotlib.transforms import Bbox, BboxBase, Transform, TransformedPath
+from matplotlib.text import Text
+from matplotlib.transforms import Transform, TransformedPath, Bbox
 
 from collections.abc import Callable, Iterable, Sequence
-from typing import Any, IO, Literal, NamedTuple, overload
+from typing import Any, IO, Literal, NamedTuple, TypeVar
 from numpy.typing import ArrayLike
-from .typing import (
-    BlendModeType,
-    CapStyleType,
-    CloseEventType,
-    ColorType,
-    DrawEventType,
-    FillRuleType,
-    JoinStyleType,
-    KeyEventType,
-    LineStyleType,
-    MouseEventType,
-    PickEventType,
-    ResizeEventType,
-)
+from .typing import ColorType, LineStyleType, CapStyleType, JoinStyleType
 
 def register_backend(
     format: str, backend: str | type[FigureCanvasBase], description: str | None = ...
@@ -42,18 +29,9 @@ def register_backend(
 def get_registered_canvas_class(format: str) -> type[FigureCanvasBase]: ...
 
 class RendererBase:
-    _text2path: TextToPath
     def __init__(self) -> None: ...
     def open_group(self, s: str, gid: str | None = ...) -> None: ...
     def close_group(self, s: str) -> None: ...
-    def open_blend_group(
-        self,
-        blend_mode: BlendModeType | None,
-        *,
-        alpha: float = ...,
-        knockout: bool = ...,
-    ) -> None: ...
-    def close_blend_group(self) -> None: ...
     def draw_path(
         self,
         gc: GraphicsContextBase,
@@ -76,17 +54,15 @@ class RendererBase:
         master_transform: Transform,
         paths: Sequence[Path],
         all_transforms: Sequence[ArrayLike],
-        offsets: Sequence[ArrayLike],
+        offsets: ArrayLike | Sequence[ArrayLike],
         offset_trans: Transform,
-        facecolors: Sequence[ColorType],
-        edgecolors: Sequence[ColorType],
-        linewidths: Sequence[float],
-        linestyles: Sequence[LineStyleType],
-        antialiaseds: Sequence[bool],
-        urls: Sequence[str | None],
+        facecolors: ColorType | Sequence[ColorType],
+        edgecolors: ColorType | Sequence[ColorType],
+        linewidths: float | Sequence[float],
+        linestyles: LineStyleType | Sequence[LineStyleType],
+        antialiaseds: bool | Sequence[bool],
+        urls: str | Sequence[str],
         offset_position: Any,
-        *,
-        hatchcolors: Sequence[ColorType] | None = None,
     ) -> None: ...
     def draw_quad_mesh(
         self,
@@ -95,11 +71,18 @@ class RendererBase:
         meshWidth,
         meshHeight,
         coordinates: ArrayLike,
-        offsets: Sequence[ArrayLike],
+        offsets: ArrayLike | Sequence[ArrayLike],
         offsetTrans: Transform,
         facecolors: Sequence[ColorType],
         antialiased: bool,
-        edgecolors: Sequence[ColorType],
+        edgecolors: Sequence[ColorType] | ColorType | None,
+    ): ...
+    def draw_gouraud_triangle(
+        self,
+        gc: GraphicsContextBase,
+        points: ArrayLike,
+        colors: ArrayLike,
+        transform: Transform,
     ) -> None: ...
     def draw_gouraud_triangles(
         self,
@@ -159,8 +142,6 @@ class GraphicsContextBase:
     def copy_properties(self, gc: GraphicsContextBase) -> None: ...
     def restore(self) -> None: ...
     def get_alpha(self) -> float: ...
-    def get_blend_mode(self) -> str: ...
-    def get_fill_rule(self) -> FillRuleType: ...
     def get_antialiased(self) -> int: ...
     def get_capstyle(self) -> Literal["butt", "projecting", "round"]: ...
     def get_clip_rectangle(self) -> Bbox | None: ...
@@ -176,8 +157,6 @@ class GraphicsContextBase:
     def get_gid(self) -> int | None: ...
     def get_snap(self) -> bool | None: ...
     def set_alpha(self, alpha: float) -> None: ...
-    def set_blend_mode(self, blend_mode: BlendModeType) -> None: ...
-    def set_fill_rule(self, fill_rule: FillRuleType) -> None: ...
     def set_antialiased(self, b: bool) -> None: ...
     def set_capstyle(self, cs: CapStyleType) -> None: ...
     def set_clip_rectangle(self, rectangle: Bbox | None) -> None: ...
@@ -189,13 +168,12 @@ class GraphicsContextBase:
     def set_url(self, url: str | None) -> None: ...
     def set_gid(self, id: int | None) -> None: ...
     def set_snap(self, snap: bool | None) -> None: ...
-    def set_hatch(self, hatch: str | None) -> None: ...
+    def set_hatch(self, hatch: str) -> None: ...
     def get_hatch(self) -> str | None: ...
     def get_hatch_path(self, density: float = ...) -> Path: ...
     def get_hatch_color(self) -> ColorType: ...
     def set_hatch_color(self, hatch_color: ColorType) -> None: ...
     def get_hatch_linewidth(self) -> float: ...
-    def set_hatch_linewidth(self, hatch_linewidth: float) -> None: ...
     def get_sketch_params(self) -> tuple[float, float, float] | None: ...
     def set_sketch_params(
         self,
@@ -212,7 +190,7 @@ class TimerBase:
         callbacks: list[tuple[Callable, tuple, dict[str, Any]]] | None = ...,
     ) -> None: ...
     def __del__(self) -> None: ...
-    def start(self) -> None: ...
+    def start(self, interval: int | None = ...) -> None: ...
     def stop(self) -> None: ...
     @property
     def interval(self) -> int: ...
@@ -228,10 +206,12 @@ class TimerBase:
 class Event:
     name: str
     canvas: FigureCanvasBase
-    guiEvent: Any
     def __init__(
         self, name: str, canvas: FigureCanvasBase, guiEvent: Any | None = ...
     ) -> None: ...
+
+    @property
+    def guiEvent(self) -> Any: ...
 
 class DrawEvent(Event):
     renderer: RendererBase
@@ -247,12 +227,12 @@ class ResizeEvent(Event):
 class CloseEvent(Event): ...
 
 class LocationEvent(Event):
+    lastevent: Event | None
     x: int
     y: int
     inaxes: Axes | None
     xdata: float | None
     ydata: float | None
-    modifiers: frozenset[str]
     def __init__(
         self,
         name: str,
@@ -265,11 +245,11 @@ class LocationEvent(Event):
     ) -> None: ...
 
 class MouseButton(IntEnum):
-    LEFT = 1
-    MIDDLE = 2
-    RIGHT = 3
-    BACK = 8
-    FORWARD = 9
+    LEFT: int
+    MIDDLE: int
+    RIGHT: int
+    BACK: int
+    FORWARD: int
 
 class MouseEvent(LocationEvent):
     button: MouseButton | Literal["up", "down"] | None
@@ -288,7 +268,6 @@ class MouseEvent(LocationEvent):
         dblclick: bool = ...,
         guiEvent: Any | None = ...,
         *,
-        buttons: Iterable[MouseButton] | None = ...,
         modifiers: Iterable[str] | None = ...,
     ) -> None: ...
 
@@ -342,9 +321,9 @@ class FigureCanvasBase:
     @property
     def scroll_pick_id(self) -> int: ...
     @classmethod
-    def new_manager(cls, figure: Figure, num: int | str) -> FigureManagerBase: ...
+    def new_manager(cls, figure: Figure, num: int | str): ...
     def is_saving(self) -> bool: ...
-    def blit(self, bbox: BboxBase | None = ...) -> None: ...
+    def blit(self, bbox: Bbox | None = ...) -> None: ...
     def inaxes(self, xy: tuple[float, float]) -> Axes | None: ...
     def grab_mouse(self, ax: Axes) -> None: ...
     def release_mouse(self, ax: Axes) -> None: ...
@@ -372,42 +351,19 @@ class FigureCanvasBase:
         bbox_extra_artists: list[Artist] | None = ...,
         backend: str | None = ...,
         **kwargs
-    ) -> Any: ...
+    ): ...
     @classmethod
     def get_default_filetype(cls) -> str: ...
     def get_default_filename(self) -> str: ...
-
-    @overload
-    def mpl_connect(
-        self,
-        s: MouseEventType,
-        func: Callable[[MouseEvent], Any],
-    ) -> int: ...
-
-    @overload
-    def mpl_connect(
-        self,
-        s: KeyEventType,
-        func: Callable[[KeyEvent], Any],
-    ) -> int: ...
-
-    @overload
-    def mpl_connect(self, s: PickEventType, func: Callable[[PickEvent], Any]) -> int: ...
-
-    @overload
-    def mpl_connect(self, s: ResizeEventType, func: Callable[[ResizeEvent], Any]) -> int: ...
-
-    @overload
-    def mpl_connect(self, s: CloseEventType, func: Callable[[CloseEvent], Any]) -> int: ...
-
-    @overload
-    def mpl_connect(self, s: DrawEventType, func: Callable[[DrawEvent], Any]) -> int: ...
+    _T = TypeVar("_T", bound=FigureCanvasBase)
+    def switch_backends(self, FigureCanvasClass: type[_T]) -> _T: ...
+    def mpl_connect(self, s: str, func: Callable[[Event], Any]) -> int: ...
     def mpl_disconnect(self, cid: int) -> None: ...
     def new_timer(
         self,
         interval: int | None = ...,
         callbacks: list[tuple[Callable, tuple, dict[str, Any]]] | None = ...,
-    ) -> TimerBase: ...
+    ): ...
     def flush_events(self) -> None: ...
     def start_event_loop(self, timeout: float = ...) -> None: ...
     def stop_event_loop(self) -> None: ...
@@ -416,13 +372,8 @@ def key_press_handler(
     event: KeyEvent,
     canvas: FigureCanvasBase | None = ...,
     toolbar: NavigationToolbar2 | None = ...,
-) -> None: ...
+): ...
 def button_press_handler(
-    event: MouseEvent,
-    canvas: FigureCanvasBase | None = ...,
-    toolbar: NavigationToolbar2 | None = ...,
-) -> None: ...
-def scroll_handler(
     event: MouseEvent,
     canvas: FigureCanvasBase | None = ...,
     toolbar: NavigationToolbar2 | None = ...,
@@ -435,14 +386,13 @@ class FigureManagerBase:
     num: int | str
     key_press_handler_id: int | None
     button_press_handler_id: int | None
-    scroll_handler_id: int | None
-    toolmanager: ToolManager | None
-    toolbar: NavigationToolbar2 | ToolContainerBase | None
+    toolmanager: ToolManager
+    toolbar: NavigationToolbar2
     def __init__(self, canvas: FigureCanvasBase, num: int | str) -> None: ...
     @classmethod
     def create_with_canvas(
         cls, canvas_class: type[FigureCanvasBase], figure: Figure, num: int | str
-    ) -> FigureManagerBase: ...
+    ): ...
     @classmethod
     def start_main_loop(cls) -> None: ...
     @classmethod
@@ -457,13 +407,12 @@ class FigureManagerBase:
 cursors = Cursors
 
 class _Mode(str, Enum):
-    NONE = ""
-    PAN = "pan/zoom"
-    ZOOM = "zoom rect"
+    NONE: str
+    PAN: str
+    ZOOM: str
 
 class NavigationToolbar2:
     toolitems: tuple[tuple[str, ...] | tuple[None, ...], ...]
-    UNKNOWN_SAVED_STATUS: object
     canvas: FigureCanvasBase
     mode: _Mode
     def __init__(self, canvas: FigureCanvasBase) -> None: ...
@@ -480,7 +429,7 @@ class NavigationToolbar2:
 
     class _PanInfo(NamedTuple):
         button: MouseButton
-        axes: list[Axes]
+        axes: Axes
         cid: int
     def press_pan(self, event: Event) -> None: ...
     def drag_pan(self, event: Event) -> None: ...
@@ -488,9 +437,9 @@ class NavigationToolbar2:
     def zoom(self, *args) -> None: ...
 
     class _ZoomInfo(NamedTuple):
-        button: MouseButton
+        direction: Literal["in", "out"]
         start_xy: tuple[float, float]
-        axes: list[Axes]
+        axes: Axes
         cid: int
         cbar: Colorbar
     def press_zoom(self, event: Event) -> None: ...
@@ -498,8 +447,8 @@ class NavigationToolbar2:
     def release_zoom(self, event: Event) -> None: ...
     def push_current(self) -> None: ...
     subplot_tool: widgets.SubplotTool
-    def configure_subplots(self, *args: Any) -> widgets.SubplotTool: ...
-    def save_figure(self, *args) -> str | None | object: ...
+    def configure_subplots(self, *args): ...
+    def save_figure(self, *args) -> None: ...
     def update(self) -> None: ...
     def set_history_buttons(self) -> None: ...
 
@@ -527,9 +476,9 @@ class _Backend:
     FigureManager: type[FigureManagerBase]
     mainloop: None | Callable[[], Any]
     @classmethod
-    def new_figure_manager(cls, num: int | str, *args, **kwargs) -> FigureManagerBase: ...
+    def new_figure_manager(cls, num: int | str, *args, **kwargs): ...
     @classmethod
-    def new_figure_manager_given_figure(cls, num: int | str, figure: Figure) -> FigureManagerBase: ...
+    def new_figure_manager_given_figure(cls, num: int | str, figure: Figure): ...
     @classmethod
     def draw_if_interactive(cls) -> None: ...
     @classmethod
@@ -538,4 +487,4 @@ class _Backend:
     def export(cls) -> type[_Backend]: ...
 
 class ShowBase(_Backend):
-    def __call__(self, block: bool | None = ...) -> None: ...
+    def __call__(self, block: bool | None = ...): ...

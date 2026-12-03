@@ -21,7 +21,6 @@ Color norms
    :toctree: _as_gen/
    :template: autosummary.rst
 
-   Norm
    Normalize
    NoNorm
    AsinhNorm
@@ -32,10 +31,9 @@ Color norms
    PowerNorm
    SymLogNorm
    TwoSlopeNorm
-   MultiNorm
 
-Univariate Colormaps
---------------------
+Colormaps
+---------
 
 .. autosummary::
    :toctree: _as_gen/
@@ -44,18 +42,6 @@ Univariate Colormaps
    Colormap
    LinearSegmentedColormap
    ListedColormap
-
-Multivariate Colormaps
-----------------------
-
-.. autosummary::
-   :toctree: _as_gen/
-   :template: autosummary.rst
-
-   BivarColormap
-   SegmentedBivarColormap
-   BivarColormapFromImage
-   MultivarColormap
 
 Other classes
 -------------

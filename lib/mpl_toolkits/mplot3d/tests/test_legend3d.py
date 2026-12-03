@@ -1,15 +1,13 @@
-import platform
-
 import numpy as np
 
-import matplotlib as mpl
 from matplotlib.colors import same_color
 from matplotlib.testing.decorators import image_comparison
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import art3d
 
 
-@image_comparison(['legend_plot.png'], remove_text=True, style='mpl20')
+# Update style when regenerating the test image
+@image_comparison(['legend_plot.png'], remove_text=True, style=('mpl20'))
 def test_legend_plot():
     fig, ax = plt.subplots(subplot_kw=dict(projection='3d'))
     x = np.arange(10)
@@ -18,7 +16,8 @@ def test_legend_plot():
     ax.legend()
 
 
-@image_comparison(['legend_bar.png'], remove_text=True, style='mpl20')
+# Update style when regenerating the test image
+@image_comparison(['legend_bar.png'], remove_text=True, style=('mpl20'))
 def test_legend_bar():
     fig, ax = plt.subplots(subplot_kw=dict(projection='3d'))
     x = np.arange(10)
@@ -27,8 +26,8 @@ def test_legend_bar():
     ax.legend([b1[0], b2[0]], ['up', 'down'])
 
 
-@image_comparison(['fancy.png'], remove_text=True, style='mpl20',
-                  tol=0 if platform.machine() == 'x86_64' else 0.01)
+# Update style when regenerating the test image
+@image_comparison(['fancy.png'], remove_text=True, style=('mpl20'))
 def test_fancy():
     fig, ax = plt.subplots(subplot_kw=dict(projection='3d'))
     ax.plot(np.arange(10), np.full(10, 5), np.full(10, 5), 'o--', label='line')
@@ -47,9 +46,9 @@ def test_linecollection_scaled_dashes():
     lc3 = art3d.Line3DCollection(lines3, linestyles=":", lw=.5)
 
     fig, ax = plt.subplots(subplot_kw=dict(projection='3d'))
-    ax.add_collection(lc1, autolim="_datalim_only")
-    ax.add_collection(lc2, autolim="_datalim_only")
-    ax.add_collection(lc3, autolim="_datalim_only")
+    ax.add_collection(lc1)
+    ax.add_collection(lc2)
+    ax.add_collection(lc3)
 
     leg = ax.legend([lc1, lc2, lc3], ['line1', 'line2', 'line 3'])
     h1, h2, h3 = leg.legend_handles
@@ -68,6 +67,7 @@ def test_handlerline3d():
 
 
 def test_contour_legend_elements():
+    from matplotlib.collections import LineCollection
     x, y = np.mgrid[1:10, 1:10]
     h = x * y
     colors = ['blue', '#00FF00', 'red']
@@ -77,12 +77,13 @@ def test_contour_legend_elements():
 
     artists, labels = cs.legend_elements()
     assert labels == ['$x = 10.0$', '$x = 30.0$', '$x = 50.0$']
-    assert all(isinstance(a, mpl.lines.Line2D) for a in artists)
+    assert all(isinstance(a, LineCollection) for a in artists)
     assert all(same_color(a.get_color(), c)
                for a, c in zip(artists, colors))
 
 
 def test_contourf_legend_elements():
+    from matplotlib.patches import Rectangle
     x, y = np.mgrid[1:10, 1:10]
     h = x * y
 
@@ -90,7 +91,8 @@ def test_contourf_legend_elements():
     cs = ax.contourf(x, y, h, levels=[10, 30, 50],
                      colors=['#FFFF00', '#FF00FF', '#00FFFF'],
                      extend='both')
-    cs.cmap = cs.cmap.with_extremes(over='red', under='blue')
+    cs.cmap.set_over('red')
+    cs.cmap.set_under('blue')
     cs.changed()
     artists, labels = cs.legend_elements()
     assert labels == ['$x \\leq -1e+250s$',
@@ -98,7 +100,7 @@ def test_contourf_legend_elements():
                       '$30.0 < x \\leq 50.0$',
                       '$x > 1e+250s$']
     expected_colors = ('blue', '#FFFF00', '#FF00FF', 'red')
-    assert all(isinstance(a, mpl.patches.Rectangle) for a in artists)
+    assert all(isinstance(a, Rectangle) for a in artists)
     assert all(same_color(a.get_facecolor(), c)
                for a, c in zip(artists, expected_colors))
 

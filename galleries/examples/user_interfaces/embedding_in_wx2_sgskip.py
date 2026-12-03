@@ -1,7 +1,7 @@
 """
-==============
-Embed in wx #2
-==============
+==================
+Embedding in wx #2
+==================
 
 An example of how to use wxagg in an application with the new
 toolbar - comment out the add_toolbar line for no toolbar.
@@ -13,9 +13,8 @@ import wx.lib.mixins.inspection as WIT
 import numpy as np
 
 from matplotlib.backends.backend_wxagg import FigureCanvasWxAgg as FigureCanvas
-from matplotlib.backends.backend_wxagg import (
-    NavigationToolbar2WxAgg as NavigationToolbar,
-)
+from matplotlib.backends.backend_wxagg import \
+    NavigationToolbar2WxAgg as NavigationToolbar
 from matplotlib.figure import Figure
 
 

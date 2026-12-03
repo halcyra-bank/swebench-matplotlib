@@ -13,6 +13,9 @@ Matplotlib also has "subfigures", accessed by calling
 `matplotlib.figure.Figure.subfigures` to make an array of subfigures.  Note
 that subfigures can also have their own child subfigures.
 
+.. note::
+    The *subfigure* concept is new in v3.4, and the API is still provisional.
+
 """
 import matplotlib.pyplot as plt
 import numpy as np
@@ -66,7 +69,7 @@ gridspec = axs[0, 0].get_subplotspec().get_gridspec()
 for a in axs[:, 0]:
     a.remove()
 
-# plot data in remaining Axes:
+# plot data in remaining axes:
 for a in axs[:, 1:].flat:
     a.plot(np.arange(10))
 
@@ -143,10 +146,3 @@ axsnest1 = subfigsnest[1].subplots(3, 1, sharex=True)
 axsRight = subfigs[1].subplots(2, 2)
 
 plt.show()
-
-# %%
-# .. tags::
-#
-#    component: figure
-#    plot-type: pcolormesh
-#    level: intermediate

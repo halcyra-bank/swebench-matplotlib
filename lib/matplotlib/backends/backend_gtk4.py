@@ -5,56 +5,36 @@ import os
 import matplotlib as mpl
 from matplotlib import _api, backend_tools, cbook
 from matplotlib.backend_bases import (
-    ToolContainerBase, MouseButton,
-    KeyEvent, LocationEvent, MouseEvent, ResizeEvent, CloseEvent)
+    ToolContainerBase, KeyEvent, LocationEvent, MouseEvent, ResizeEvent,
+    CloseEvent)
 
 try:
-    from gi import require_version as gi_require_version
+    import gi
 except ImportError as err:
     raise ImportError("The GTK4 backends require PyGObject") from err
 
 try:
     # :raises ValueError: If module/version is already loaded, already
     # required, or unavailable.
-    gi_require_version("Gtk", "4.0")
-    gi_require_version("Gdk", "4.0")
-    gi_require_version("GdkPixbuf", "2.0")
-    gi_require_version("Graphene", "1.0")
+    gi.require_version("Gtk", "4.0")
 except ValueError as e:
     # in this case we want to re-raise as ImportError so the
     # auto-backend selection logic correctly skips.
     raise ImportError(e) from e
 
-import gi
-from gi.repository import GLib, Gio, Gdk, GdkPixbuf, Graphene, Gtk
+from gi.repository import Gio, GLib, Gtk, Gdk, GdkPixbuf
 from . import _backend_gtk
 from ._backend_gtk import (  # noqa: F401 # pylint: disable=W0611
     _BackendGTK, _FigureCanvasGTK, _FigureManagerGTK, _NavigationToolbar2GTK,
     TimerGTK as TimerGTK4,
 )
 
-# With a new enough version, we can use nearest scaling instead of linear, which helps
-# preserve sharpness on fractional HiDPI displays.
-_USE_SCALED_TEXTURE = Gtk.check_version(4, 10, 0) is None
-# For GTK 4.14, there is enough path implementation to use the snapshot for the zoom
-# tool, and then we don't need Cairo.
-_USE_SNAPSHOT_ZOOM = Gtk.check_version(4, 14, 0) is None
-if _USE_SNAPSHOT_ZOOM or _USE_SCALED_TEXTURE:
-    from gi.repository import Gsk
-else:
-    try:
-        gi.require_foreign("cairo")
-    except ImportError as e:
-        raise ImportError("Gtk-based backends require cairo") from e
 
-_GOBJECT_GE_3_47 = gi.version_info >= (3, 47, 0)
-_GTK_GE_4_12 = Gtk.check_version(4, 12, 0) is None
-
-
-class FigureCanvasGTK4(_FigureCanvasGTK, Gtk.Widget):
+class FigureCanvasGTK4(_FigureCanvasGTK, Gtk.DrawingArea):
     required_interactive_framework = "gtk4"
     supports_blit = False
     manager_class = _api.classproperty(lambda cls: FigureManagerGTK4)
+    _context_is_scaled = False
 
     def __init__(self, figure=None):
         super().__init__(figure=figure)
@@ -65,10 +45,9 @@ class FigureCanvasGTK4(_FigureCanvasGTK, Gtk.Widget):
         self._idle_draw_id = 0
         self._rubberband_rect = None
 
-        if _GTK_GE_4_12:
-            self.connect('realize', self._realize_event)
-        else:
-            self.connect('notify::scale-factor', self._update_device_pixel_ratio)
+        self.set_draw_func(self._draw_func)
+        self.connect('resize', self.resize_event)
+        self.connect('notify::scale-factor', self._update_device_pixel_ratio)
 
         click = Gtk.GestureClick()
         click.set_button(0)  # All buttons.
@@ -93,6 +72,16 @@ class FigureCanvasGTK4(_FigureCanvasGTK, Gtk.Widget):
         self.add_controller(scroll)
 
         self.set_focusable(True)
+
+        css = Gtk.CssProvider()
+        style = '.matplotlib-canvas { background-color: white; }'
+        if Gtk.check_version(4, 9, 3) is None:
+            css.load_from_data(style, -1)
+        else:
+            css.load_from_data(style.encode('utf-8'))
+        style_ctx = self.get_style_context()
+        style_ctx.add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        style_ctx.add_class("matplotlib-canvas")
 
     def destroy(self):
         CloseEvent("close_event", self)._process()
@@ -120,14 +109,13 @@ class FigureCanvasGTK4(_FigureCanvasGTK, Gtk.Widget):
             x, y = xy
         x = x * self.device_pixel_ratio
         # flip y so y=0 is bottom of canvas
-        y = self.get_width_height(physical=True)[1] - y * self.device_pixel_ratio
+        y = self.figure.bbox.height - y * self.device_pixel_ratio
         return x, y
 
     def scroll_event(self, controller, dx, dy):
         MouseEvent(
             "scroll_event", self, *self._mpl_coords(), step=dy,
             modifiers=self._mpl_modifiers(controller),
-            guiEvent=controller.get_current_event() if _GOBJECT_GE_3_47 else None,
         )._process()
         return True
 
@@ -136,7 +124,6 @@ class FigureCanvasGTK4(_FigureCanvasGTK, Gtk.Widget):
             "button_press_event", self, *self._mpl_coords((x, y)),
             controller.get_current_button(),
             modifiers=self._mpl_modifiers(controller),
-            guiEvent=controller.get_current_event() if _GOBJECT_GE_3_47 else None,
         )._process()
         self.grab_focus()
 
@@ -145,14 +132,12 @@ class FigureCanvasGTK4(_FigureCanvasGTK, Gtk.Widget):
             "button_release_event", self, *self._mpl_coords((x, y)),
             controller.get_current_button(),
             modifiers=self._mpl_modifiers(controller),
-            guiEvent=controller.get_current_event() if _GOBJECT_GE_3_47 else None,
         )._process()
 
     def key_press_event(self, controller, keyval, keycode, state):
         KeyEvent(
             "key_press_event", self, self._get_key(keyval, keycode, state),
             *self._mpl_coords(),
-            guiEvent=controller.get_current_event() if _GOBJECT_GE_3_47 else None,
         )._process()
         return True
 
@@ -160,33 +145,28 @@ class FigureCanvasGTK4(_FigureCanvasGTK, Gtk.Widget):
         KeyEvent(
             "key_release_event", self, self._get_key(keyval, keycode, state),
             *self._mpl_coords(),
-            guiEvent=controller.get_current_event() if _GOBJECT_GE_3_47 else None,
         )._process()
         return True
 
     def motion_notify_event(self, controller, x, y):
         MouseEvent(
             "motion_notify_event", self, *self._mpl_coords((x, y)),
-            buttons=self._mpl_buttons(controller),
             modifiers=self._mpl_modifiers(controller),
-            guiEvent=controller.get_current_event() if _GOBJECT_GE_3_47 else None,
         )._process()
 
     def enter_notify_event(self, controller, x, y):
         LocationEvent(
             "figure_enter_event", self, *self._mpl_coords((x, y)),
             modifiers=self._mpl_modifiers(),
-            guiEvent=controller.get_current_event() if _GOBJECT_GE_3_47 else None,
         )._process()
 
     def leave_notify_event(self, controller):
         LocationEvent(
             "figure_leave_event", self, *self._mpl_coords(),
             modifiers=self._mpl_modifiers(),
-            guiEvent=controller.get_current_event() if _GOBJECT_GE_3_47 else None,
         )._process()
 
-    def do_size_allocate(self, width, height, baseline):
+    def resize_event(self, area, width, height):
         self._update_device_pixel_ratio()
         dpi = self.figure.dpi
         winch = width * self.device_pixel_ratio / dpi
@@ -194,26 +174,6 @@ class FigureCanvasGTK4(_FigureCanvasGTK, Gtk.Widget):
         self.figure.set_size_inches(winch, hinch, forward=False)
         ResizeEvent("resize_event", self)._process()
         self.draw_idle()
-
-    def _mpl_buttons(self, controller):
-        # NOTE: This spews "Broken accounting of active state" warnings on
-        # right click on macOS.
-        surface = self.get_native().get_surface()
-        is_over, x, y, event_state = surface.get_device_position(
-            self.get_display().get_default_seat().get_pointer())
-        # NOTE: alternatively we could use
-        #   event_state = controller.get_current_event_state()
-        # but for button_press/button_release this would report the state
-        # *prior* to the event rather than after it; the above reports the
-        # state *after* it.
-        mod_table = [
-            (MouseButton.LEFT, Gdk.ModifierType.BUTTON1_MASK),
-            (MouseButton.MIDDLE, Gdk.ModifierType.BUTTON2_MASK),
-            (MouseButton.RIGHT, Gdk.ModifierType.BUTTON3_MASK),
-            (MouseButton.BACK, Gdk.ModifierType.BUTTON4_MASK),
-            (MouseButton.FORWARD, Gdk.ModifierType.BUTTON5_MASK),
-        ]
-        return {name for name, mask in mod_table if event_state & mask}
 
     def _mpl_modifiers(self, controller=None):
         if controller is None:
@@ -247,20 +207,10 @@ class FigureCanvasGTK4(_FigureCanvasGTK, Gtk.Widget):
                 and not (mod == "shift" and unikey.isprintable()))]
         return "+".join([*mods, key])
 
-    def _realize_event(self, obj):
-        surface = self.get_native().get_surface()
-        surface.connect('notify::scale', self._update_device_pixel_ratio)
-        self._update_device_pixel_ratio()
-
     def _update_device_pixel_ratio(self, *args, **kwargs):
         # We need to be careful in cases with mixed resolution displays if
         # device_pixel_ratio changes.
-        if _GTK_GE_4_12:
-            scale = self.get_native().get_surface().get_scale()
-        else:
-            scale = self.get_scale_factor()
-        assert scale is not None
-        if self._set_device_pixel_ratio(scale):
+        if self._set_device_pixel_ratio(self.get_scale_factor()):
             self.draw()
 
     def _draw_rubberband(self, rect):
@@ -268,68 +218,48 @@ class FigureCanvasGTK4(_FigureCanvasGTK, Gtk.Widget):
         # TODO: Only update the rubberband area.
         self.queue_draw()
 
-    def do_snapshot(self, snapshot):
-        white = Gdk.RGBA()
-        white.red = white.green = white.blue = white.alpha = 1.0
-        rect = Graphene.Rect().init(0, 0, self.get_width(), self.get_height())
-        snapshot.append_color(white, rect)
-        self.on_snapshot_event(snapshot)
-        self._post_snapshot(snapshot)
+    def _draw_func(self, drawing_area, ctx, width, height):
+        self.on_draw_event(self, ctx)
+        self._post_draw(self, ctx)
 
-    def _post_snapshot(self, snapshot):
+    def _post_draw(self, widget, ctx):
         if self._rubberband_rect is None:
             return
 
         lw = 1
         dash = 3
-        x0, y0, w, h = (dim / self.device_pixel_ratio
-                        for dim in self._rubberband_rect)
+        if not self._context_is_scaled:
+            x0, y0, w, h = (dim / self.device_pixel_ratio
+                            for dim in self._rubberband_rect)
+        else:
+            x0, y0, w, h = self._rubberband_rect
+            lw *= self.device_pixel_ratio
+            dash *= self.device_pixel_ratio
         x1 = x0 + w
         y1 = y0 + h
 
-        def make_path(builder):
-            # Draw the lines from x0, y0 towards x1, y1 so that the dashes don't "jump"
-            # when moving the zoom box.
-            builder.move_to(x0, y0)
-            builder.line_to(x0, y1)
-            builder.move_to(x0, y0)
-            builder.line_to(x1, y0)
-            builder.move_to(x0, y1)
-            builder.line_to(x1, y1)
-            builder.move_to(x1, y0)
-            builder.line_to(x1, y1)
+        # Draw the lines from x0, y0 towards x1, y1 so that the
+        # dashes don't "jump" when moving the zoom box.
+        ctx.move_to(x0, y0)
+        ctx.line_to(x0, y1)
+        ctx.move_to(x0, y0)
+        ctx.line_to(x1, y0)
+        ctx.move_to(x0, y1)
+        ctx.line_to(x1, y1)
+        ctx.move_to(x1, y0)
+        ctx.line_to(x1, y1)
 
-        if _USE_SNAPSHOT_ZOOM:
-            pb = Gsk.PathBuilder()
-            make_path(pb)
-            path = pb.to_path()
+        ctx.set_antialias(1)
+        ctx.set_line_width(lw)
+        ctx.set_dash((dash, dash), 0)
+        ctx.set_source_rgb(0, 0, 0)
+        ctx.stroke_preserve()
 
-            stroke = Gsk.Stroke(line_width=lw)
-            stroke.set_dash((dash, dash))
-            colour = Gdk.RGBA()
-            colour.alpha = 1.0
-            colour.red = colour.green = colour.blue = 0.0
-            snapshot.append_stroke(path, stroke, colour)
+        ctx.set_dash((dash, dash), dash)
+        ctx.set_source_rgb(1, 1, 1)
+        ctx.stroke()
 
-            stroke.set_dash_offset(dash)
-            colour.red = colour.green = colour.blue = 1.0
-            snapshot.append_stroke(path, stroke, colour)
-        else:
-            rect = Graphene.Rect().init(0, 0, self.get_width(), self.get_height())
-            ctx = snapshot.append_cairo(rect)
-            make_path(ctx)
-
-            ctx.set_antialias(1)
-            ctx.set_line_width(lw)
-            ctx.set_dash((dash, dash), 0)
-            ctx.set_source_rgb(0, 0, 0)
-            ctx.stroke_preserve()
-
-            ctx.set_dash((dash, dash), dash)
-            ctx.set_source_rgb(1, 1, 1)
-            ctx.stroke()
-
-    def on_snapshot_event(self, snapshot):
+    def on_draw_event(self, widget, ctx):
         # to be overwritten by GTK4Agg or GTK4Cairo
         pass
 
@@ -368,9 +298,10 @@ class NavigationToolbar2GTK4(_NavigationToolbar2GTK, Gtk.Box):
             if text is None:
                 self.append(Gtk.Separator())
                 continue
-            path = str(cbook._get_data_path('images', f'{image_file}-symbolic.svg'))
-            icon = Gtk.IconPaintable.new_for_file(Gio.File.new_for_path(path), 24, 1)
-            image = Gtk.Picture.new_for_paintable(icon)
+            image = Gtk.Image.new_from_gicon(
+                Gio.Icon.new_for_string(
+                    str(cbook._get_data_path('images',
+                                             f'{image_file}-symbolic.svg'))))
             self._gtk_ids[text] = button = (
                 Gtk.ToggleButton() if callback in ['zoom', 'pan'] else
                 Gtk.Button())
@@ -430,7 +361,7 @@ class NavigationToolbar2GTK4(_NavigationToolbar2GTK, Gtk.Box):
         formats = [formats[default_format], *formats[:default_format],
                    *formats[default_format+1:]]
         dialog.add_choice('format', 'File format', formats, formats)
-        dialog.set_choice('format', formats[0])
+        dialog.set_choice('format', formats[default_format])
 
         dialog.set_current_folder(Gio.File.new_for_path(
             os.path.expanduser(mpl.rcParams['savefig.directory'])))
@@ -460,7 +391,6 @@ class NavigationToolbar2GTK4(_NavigationToolbar2GTK, Gtk.Box):
                 msg.show()
 
         dialog.show()
-        return self.UNKNOWN_SAVED_STATUS
 
 
 class ToolbarGTK4(ToolContainerBase, Gtk.Box):
@@ -545,10 +475,15 @@ class ToolbarGTK4(ToolContainerBase, Gtk.Box):
             toolitem.handler_unblock(signal)
 
     def remove_toolitem(self, name):
-        for toolitem, _signal in self._toolitems.pop(name, []):
-            for group in self._groups:
+        if name not in self._toolitems:
+            self.toolmanager.message_event(f'{name} not in toolbar', self)
+            return
+
+        for group in self._groups:
+            for toolitem, _signal in self._toolitems[name]:
                 if toolitem in self._groups[group]:
                     self._groups[group].remove(toolitem)
+        del self._toolitems[name]
 
     def _add_separator(self):
         sep = Gtk.Separator()
