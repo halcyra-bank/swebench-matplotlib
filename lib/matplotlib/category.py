@@ -51,6 +51,10 @@ class StrCategoryConverter(units.ConversionInterface):
                 'this might be caused by unintendedly mixing categorical and '
                 'numeric data')
         StrCategoryConverter._validate_unit(unit)
+        # Handle empty input
+        if len(value) == 0:
+            return np.array([], dtype=float)
+
         # dtype = object preserves numerical pass throughs
         values = np.atleast_1d(np.array(value, dtype=object))
         # pass through sequence of non binary numbers
