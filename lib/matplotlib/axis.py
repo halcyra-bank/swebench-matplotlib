@@ -806,9 +806,34 @@ class Axis(martist.Artist):
         # Clear the callback registry for this axis, or it may "leak"
         self.callbacks = cbook.CallbackRegistry()
 
+        # Store shared axis state before resetting
+        shared_axes = None
+        if hasattr(self.axes, '_shared_axes'):
+            if self.axes in self.axes._shared_axes['x'].get_siblings(self.axes):
+                shared_axes = 'x'
+            elif self.axes in self.axes._shared_axes['y'].get_siblings(self.axes):
+                shared_axes = 'y'
+
         self._reset_major_tick_kw()
         self._reset_minor_tick_kw()
         self.reset_ticks()
+
+        # Restore shared axis state
+        if shared_axes:
+            if shared_axes == 'x' and isinstance(self, XAxis):
+                # Hide all but the bottom-most axis
+                siblings = self.axes._shared_axes['x'].get_siblings(self.axes)
+                is_bottom = self.axes == min(siblings, key=lambda ax: ax.get_position().y0)
+                if not is_bottom:
+                    self.set_tick_params(labelbottom=False)
+                    self.set_tick_params(which='both', bottom=True, top=False)
+            elif shared_axes == 'y' and isinstance(self, YAxis):
+                # Hide all but the left-most axis
+                siblings = self.axes._shared_axes['y'].get_siblings(self.axes)
+                is_left = self.axes == min(siblings, key=lambda ax: ax.get_position().x0)
+                if not is_left:
+                    self.set_tick_params(labelleft=False)
+                    self.set_tick_params(which='both', left=True, right=False)
 
         self.converter = None
         self.units = None
