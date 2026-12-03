@@ -15,11 +15,6 @@ Here we briefly discuss how to choose between the many options.  For
 help on creating your own colormaps, see
 :ref:`colormap-manipulation`.
 
-To get a list of all registered colormaps, you can do::
-
-    from matplotlib import colormaps
-    list(colormaps)
-
 Overview
 ========
 
@@ -86,7 +81,7 @@ Colormaps are often split into several categories based on their function (see,
 
 # sphinx_gallery_thumbnail_number = 2
 
-import colour
+from colorspacious import cspace_converter
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -161,26 +156,11 @@ plot_color_gradients('Sequential',
 # an excellent example of this).
 
 plot_color_gradients('Sequential (2)',
-                     ['gray', 'bone', 'pink', 'spring', 'summer', 'autumn',
-                      'winter', 'cool', 'Wistia', 'hot', 'afmhot', 'gist_heat',
-                      'copper'])
+                     ['binary', 'gist_yarg', 'gist_gray', 'gray', 'bone',
+                      'pink', 'spring', 'summer', 'autumn', 'winter', 'cool',
+                      'Wistia', 'hot', 'afmhot', 'gist_heat', 'copper'])
 
 # %%
-# .. admonition:: Discouraged
-#
-#    For backward compatibility we additionally support the following colormap
-#    names, which are identical to other builtin colormaps. Their use is
-#    discouraged. Use the suggested replacement instead.
-#
-#    =========  =================================
-#    Colormap   Use identical replacement instead
-#    =========  =================================
-#    gist_gray 	gray
-#    gist_yarg 	gray_r
-#    binary 	gray_r
-#    =========  =================================
-#
-#
 # Diverging
 # ---------
 #
@@ -190,15 +170,10 @@ plot_color_gradients('Sequential (2)',
 # equal minimum :math:`L^*` values at opposite ends of the colormap. By these
 # measures, BrBG and RdBu are good options. coolwarm is a good option, but it
 # doesn't span a wide range of :math:`L^*` values (see grayscale section below).
-#
-# Berlin, Managua, and Vanimo are dark-mode diverging colormaps, with minimum
-# lightness at the center, and maximum at the extremes. These are taken from
-# F. Crameri's [scientific-colour-maps]_ version 8.0.1.
 
 plot_color_gradients('Diverging',
                      ['PiYG', 'PRGn', 'BrBG', 'PuOr', 'RdGy', 'RdBu', 'RdYlBu',
-                      'RdYlGn', 'Spectral', 'coolwarm', 'bwr', 'seismic',
-                      'berlin', 'managua', 'vanimo'])
+                      'RdYlGn', 'Spectral', 'coolwarm', 'bwr', 'seismic'])
 
 # %%
 # Cyclic
@@ -230,9 +205,9 @@ plot_color_gradients('Cyclic', ['twilight', 'twilight_shifted', 'hsv'])
 # These would not be good options for use as perceptual colormaps.
 
 plot_color_gradients('Qualitative',
-                     ['Pastel1', 'Pastel2', 'Paired', 'Accent', 'okabe_ito',
-                      'Dark2', 'Set1', 'Set2', 'Set3', 'tab10', 'tab20',
-                      'tab20b', 'tab20c'])
+                     ['Pastel1', 'Pastel2', 'Paired', 'Accent', 'Dark2',
+                      'Set1', 'Set2', 'Set3', 'tab10', 'tab20', 'tab20b',
+                      'tab20c'])
 
 # %%
 # Miscellaneous
@@ -271,23 +246,6 @@ plt.show()
 # Note that some documentation on the colormaps is available
 # ([list-colormaps]_).
 
-
-def rgb_to_lightness(rgb):
-    """
-    Convert from RGB to CAM02-UCS.
-
-    Note that this algorithm is a hard-coded equivalent to the simplifying helper:
-
-        colour.convert(rgb, "sRGB", "CAM02UCS")[..., 0] * 100
-
-    but that requires `networkx` to reduce the conversion graph and we don't want that
-    dependency for building the docs.
-    """
-    xyz = colour.sRGB_to_XYZ(rgb)
-    lab = colour.XYZ_to_CAM02UCS(xyz)
-    return lab[..., 0]
-
-
 mpl.rcParams.update({'font.size': 12})
 
 # Number of colormap per subplot for particular cmap categories
@@ -321,10 +279,10 @@ for cmap_category, cmap_list in cmaps.items():
 
         for j, cmap in enumerate(cmap_list[i*dsub:(i+1)*dsub]):
 
-            # Get RGB values for colormap and convert the colormap to lightness in the
-            # CAM02-UCS colorspace.
-            rgb = mpl.colormaps[cmap](x)[:, :3]
-            L = rgb_to_lightness(rgb)
+            # Get RGB values for colormap and convert the colormap in
+            # CAM02-UCS colorspace.  lab[0, :, 0] is the lightness.
+            rgb = mpl.colormaps[cmap](x)[np.newaxis, :, :3]
+            lab = cspace_converter("sRGB1", "CAM02-UCS")(rgb)
 
             # Plot colormap L values.  Do separately for each category
             # so each plot can be pretty.  To make scatter markers change
@@ -334,10 +292,10 @@ for cmap_category, cmap_list in cmaps.items():
             if cmap_category == 'Sequential':
                 # These colormaps all start at high lightness, but we want them
                 # reversed to look nice in the plot, so reverse the order.
-                y_ = L[::-1]
+                y_ = lab[0, ::-1, 0]
                 c_ = x[::-1]
             else:
-                y_ = L
+                y_ = lab[0, :, 0]
                 c_ = x
 
             dc = _DC.get(cmap_category, 1.4)  # cmaps horizontal spacing
@@ -426,10 +384,11 @@ def plot_color_gradients(cmap_category, cmap_list):
     for ax, name in zip(axs, cmap_list):
 
         # Get RGB values for colormap.
-        rgb = mpl.colormaps[name](x)[:, :3]
+        rgb = mpl.colormaps[name](x)[np.newaxis, :, :3]
 
         # Get colormap in CAM02-UCS colorspace. We want the lightness.
-        L = rgb_to_lightness(rgb)
+        lab = cspace_converter("sRGB1", "CAM02-UCS")(rgb)
+        L = lab[0, :, 0]
         L = np.float32(np.vstack((L, L, L)))
 
         ax[0].imshow(gradient, aspect='auto', cmap=mpl.colormaps[name])
@@ -467,7 +426,7 @@ for cmap_category, cmap_list in cmaps.items():
 # ==========
 #
 # .. _Third-party colormaps: https://matplotlib.org/mpl-third-party/#colormaps-and-styles
-# .. [Ware] https://dl.acm.org/doi/10.1109/38.7760
+# .. [Ware] http://ccom.unh.edu/sites/default/files/publications/Ware_1988_CGA_Color_sequences_univariate_maps.pdf
 # .. [Moreland] http://www.kennethmoreland.com/color-maps/ColorMapsExpanded.pdf
 # .. [list-colormaps] https://gist.github.com/endolith/2719900#id7
 # .. [mycarta-banding] https://mycarta.wordpress.com/2012/10/14/the-rainbow-is-deadlong-live-the-rainbow-part-4-cie-lab-heated-body/
@@ -477,4 +436,3 @@ for cmap_category, cmap_list in cmaps.items():
 # .. [colorblindness] http://www.color-blindness.com/
 # .. [IBM] https://doi.org/10.1109/VISUAL.1995.480803
 # .. [turbo] https://ai.googleblog.com/2019/08/turbo-improved-rainbow-colormap-for.html
-# .. [scientific-colour-maps] https://doi.org/10.5281/zenodo.1243862

@@ -1,6 +1,6 @@
 """
 =============
-Loglog aspect
+Loglog Aspect
 =============
 
 """

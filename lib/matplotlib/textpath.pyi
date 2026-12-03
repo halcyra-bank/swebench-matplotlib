@@ -1,6 +1,6 @@
 from matplotlib.font_manager import FontProperties
 from matplotlib.ft2font import FT2Font
-from matplotlib.mathtext import MathTextParser, VectorParse
+from matplotlib.mathtext import MathTextParser
 from matplotlib.path import Path
 
 import numpy as np
@@ -10,19 +10,13 @@ from typing import Literal
 class TextToPath:
     FONT_SCALE: float
     DPI: float
-    mathtext_parser: MathTextParser[VectorParse]
+    mathtext_parser: MathTextParser
     def __init__(self) -> None: ...
     def get_text_width_height_descent(
         self, s: str, prop: FontProperties, ismath: bool | Literal["TeX"]
     ) -> tuple[float, float, float]: ...
     def get_text_path(
-        self,
-        prop: FontProperties,
-        s: str,
-        ismath: bool | Literal["TeX"] = ...,
-        *,
-        features: tuple[str] | None = ...,
-        language: str | list[tuple[str, int, int]] | None = ...,
+        self, prop: FontProperties, s: str, ismath: bool | Literal["TeX"] = ...
     ) -> list[np.ndarray]: ...
     def get_glyphs_with_font(
         self,
@@ -30,9 +24,6 @@ class TextToPath:
         s: str,
         glyph_map: dict[str, tuple[np.ndarray, np.ndarray]] | None = ...,
         return_new_glyphs_only: bool = ...,
-        *,
-        features: tuple[str] | None = ...,
-        language: str | list[tuple[str, int, int]] | None = ...,
     ) -> tuple[
         list[tuple[str, float, float, float]],
         dict[str, tuple[np.ndarray, np.ndarray]],
@@ -78,6 +69,6 @@ class TextPath(Path):
 
     # These are read only... there actually are protections in the base class, so probably can be deleted...
     @property  # type: ignore[misc]
-    def vertices(self) -> np.ndarray: ...
+    def vertices(self) -> np.ndarray: ...  # type: ignore[override]
     @property  # type: ignore[misc]
-    def codes(self) -> np.ndarray: ...
+    def codes(self) -> np.ndarray: ...  # type: ignore[override]

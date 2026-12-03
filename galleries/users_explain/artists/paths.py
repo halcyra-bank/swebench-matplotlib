@@ -18,8 +18,6 @@ codes.  For example to draw the unit rectangle from (0, 0) to (1, 1), we
 could use this code:
 """
 
-import numpy as np
-
 import matplotlib.pyplot as plt
 
 import matplotlib.patches as patches
@@ -186,12 +184,17 @@ plt.show()
 #     verts[3::5, 1] = bottom
 #
 # All that remains is to create the path, attach it to a
-# :class:`~matplotlib.patches.PathPatch`, and add it to our Axes::
+# :class:`~matplotlib.patches.PathPatch`, and add it to our axes::
 #
 #     barpath = path.Path(verts, codes)
 #     patch = patches.PathPatch(barpath, facecolor='green',
 #       edgecolor='yellow', alpha=0.5)
 #     ax.add_patch(patch)
+
+import numpy as np
+
+import matplotlib.patches as patches
+import matplotlib.path as path
 
 fig, ax = plt.subplots()
 # Fixing random state for reproducibility
@@ -210,9 +213,9 @@ nrects = len(left)
 
 nverts = nrects*(1+3+1)
 verts = np.zeros((nverts, 2))
-codes = np.full(nverts, Path.LINETO, dtype=int)
-codes[0::5] = Path.MOVETO
-codes[4::5] = Path.CLOSEPOLY
+codes = np.ones(nverts, int) * path.Path.LINETO
+codes[0::5] = path.Path.MOVETO
+codes[4::5] = path.Path.CLOSEPOLY
 verts[0::5, 0] = left
 verts[0::5, 1] = bottom
 verts[1::5, 0] = left
@@ -222,7 +225,7 @@ verts[2::5, 1] = top
 verts[3::5, 0] = right
 verts[3::5, 1] = bottom
 
-barpath = Path(verts, codes)
+barpath = path.Path(verts, codes)
 patch = patches.PathPatch(barpath, facecolor='green',
                           edgecolor='yellow', alpha=0.5)
 ax.add_patch(patch)

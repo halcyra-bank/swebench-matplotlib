@@ -1,7 +1,7 @@
 """
-===================
-scatter(xs, ys, zs)
-===================
+==============
+3D scatterplot
+==============
 
 See `~mpl_toolkits.mplot3d.axes3d.Axes3D.scatter`.
 """

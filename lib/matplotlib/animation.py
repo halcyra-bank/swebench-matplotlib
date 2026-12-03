@@ -1,6 +1,25 @@
+# TODO:
+# * Documentation -- this will need a new section of the User's Guide.
+#      Both for Animations and just timers.
+#   - Also need to update
+#     https://scipy-cookbook.readthedocs.io/items/Matplotlib_Animations.html
+# * Blit
+#   * Currently broken with Qt4 for widgets that don't start on screen
+#   * Still a few edge cases that aren't working correctly
+#   * Can this integrate better with existing matplotlib animation artist flag?
+#     - If animated removes from default draw(), perhaps we could use this to
+#       simplify initial draw.
+# * Example
+#   * Frameless animation - pure procedural with no loop
+#   * Need example that uses something like inotify or subprocess
+#   * Complex syncing examples
+# * Movies
+#   * Can blit be enabled for movies?
+# * Need to consider event sources to allow clicking through multiple figures
+
+
 import abc
 import base64
-import collections
 import contextlib
 from io import BytesIO, TextIOWrapper
 import itertools
@@ -28,6 +47,13 @@ _log = logging.getLogger(__name__)
 # window. See for example https://stackoverflow.com/q/24130623/
 subprocess_creation_flags = (
     subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
+
+# Other potential writing methods:
+# * http://pymedia.org/
+# * libming (produces swf) python wrappers: https://github.com/libming/libming
+# * Wrap x264 API:
+
+# (https://stackoverflow.com/q/2940671/)
 
 
 def adjusted_figsize(w, h, dpi, n):
@@ -117,7 +143,6 @@ class MovieWriterRegistry:
 
     def __getitem__(self, name):
         """Get an available writer class from its name."""
-        _api.check_in_list(self._registered, writer=name)
         if self.is_available(name):
             return self._registered[name]
         raise RuntimeError(f"Requested MovieWriter ({name}) not available")
@@ -148,8 +173,10 @@ class AbstractMovieWriter(abc.ABC):
     def __init__(self, fps=5, metadata=None, codec=None, bitrate=None):
         self.fps = fps
         self.metadata = metadata if metadata is not None else {}
-        self.codec = mpl._val_or_rc(codec, 'animation.codec')
-        self.bitrate = mpl._val_or_rc(bitrate, 'animation.bitrate')
+        self.codec = (
+            mpl.rcParams['animation.codec'] if codec is None else codec)
+        self.bitrate = (
+            mpl.rcParams['animation.bitrate'] if bitrate is None else bitrate)
 
     @abc.abstractmethod
     def setup(self, fig, outfile, dpi=None):
@@ -177,18 +204,8 @@ class AbstractMovieWriter(abc.ABC):
     @property
     def frame_size(self):
         """A tuple ``(width, height)`` in pixels of a movie frame."""
-        # We cannot query the canvas for width/height because the dpi may be different
-        # The tolerance of 1e-8 covers a floating-point tick for even 100,000 pixels
         w, h = self.fig.get_size_inches()
-        return int(w * self.dpi + 1e-8), int(h * self.dpi + 1e-8)
-
-    def _supports_transparency(self):
-        """
-        Whether this writer supports transparency.
-
-        Writers may consult output file type and codec to determine this at runtime.
-        """
-        return False
+        return int(w * self.dpi), int(h * self.dpi)
 
     @abc.abstractmethod
     def grab_frame(self, **savefig_kwargs):
@@ -295,17 +312,15 @@ class MovieWriter(AbstractMovieWriter):
         self.extra_args = extra_args
 
     def _adjust_frame_size(self):
-        wo, ho = self.frame_size  # in pixels, so need to convert to inches
-        wo /= self.dpi
-        ho /= self.dpi
         if self.codec == 'h264':
+            wo, ho = self.fig.get_size_inches()
             w, h = adjusted_figsize(wo, ho, self.dpi, 2)
             if (wo, ho) != (w, h):
                 self.fig.set_size_inches(w, h, forward=True)
                 _log.info('figure size in inches has been adjusted '
                           'from %s x %s to %s x %s', wo, ho, w, h)
         else:
-            w, h = wo, ho
+            w, h = self.fig.get_size_inches()
         _log.debug('frame size in pixels is %s x %s', *self.frame_size)
         return w, h
 
@@ -360,7 +375,7 @@ class MovieWriter(AbstractMovieWriter):
 
     def _args(self):
         """Assemble list of encoder-specific command-line arguments."""
-        raise NotImplementedError("args needs to be implemented by subclass.")
+        return NotImplementedError("args needs to be implemented by subclass.")
 
     @classmethod
     def bin_path(cls):
@@ -374,8 +389,6 @@ class MovieWriter(AbstractMovieWriter):
     @classmethod
     def isAvailable(cls):
         """Return whether a MovieWriter subclass is actually available."""
-        if sys.platform == 'emscripten':
-            return False
         return shutil.which(cls.bin_path()) is not None
 
 
@@ -484,9 +497,6 @@ class FileMovieWriter(MovieWriter):
 
 @writers.register('pillow')
 class PillowWriter(AbstractMovieWriter):
-    def _supports_transparency(self):
-        return True
-
     @classmethod
     def isAvailable(cls):
         return True
@@ -500,15 +510,8 @@ class PillowWriter(AbstractMovieWriter):
         buf = BytesIO()
         self.fig.savefig(
             buf, **{**savefig_kwargs, "format": "rgba", "dpi": self.dpi})
-        im = Image.frombuffer(
-            "RGBA", self.frame_size, buf.getbuffer(), "raw", "RGBA", 0, 1)
-        if im.getextrema()[3][0] < 255:
-            # This frame has transparency, so we'll just add it as is.
-            self._frames.append(im)
-        else:
-            # Without transparency, we switch to RGB mode, which converts to P mode a
-            # little better if needed (specifically, this helps with GIF output.)
-            self._frames.append(im.convert("RGB"))
+        self._frames.append(Image.frombuffer(
+            "RGBA", self.frame_size, buf.getbuffer(), "raw", "RGBA", 0, 1))
 
     def finish(self):
         self._frames[0].save(
@@ -529,47 +532,26 @@ class FFMpegBase:
     _exec_key = 'animation.ffmpeg_path'
     _args_key = 'animation.ffmpeg_args'
 
-    def _supports_transparency(self):
-        suffix = Path(self.outfile).suffix
-        if suffix in {'.apng', '.avif', '.gif', '.webm', '.webp'}:
-            return True
-        # This list was found by going through `ffmpeg -codecs` for video encoders,
-        # running them with _support_transparency() forced to True, and checking that
-        # the "Pixel format" in Kdenlive included alpha. Note this is not a guarantee
-        # that transparency will work; you may also need to pass `-pix_fmt`, but we
-        # trust the user has done so if they are asking for these formats.
-        return self.codec in {
-            'apng', 'avrp', 'bmp', 'cfhd', 'dpx', 'ffv1', 'ffvhuff', 'gif', 'huffyuv',
-            'jpeg2000', 'ljpeg', 'png', 'prores', 'prores_aw', 'prores_ks', 'qtrle',
-            'rawvideo', 'targa', 'tiff', 'utvideo', 'v408', }
-
     @property
     def output_args(self):
         args = []
-        suffix = Path(self.outfile).suffix
-        if suffix in {'.apng', '.avif', '.gif', '.webm', '.webp'}:
-            self.codec = suffix[1:]
+        if Path(self.outfile).suffix == '.gif':
+            self.codec = 'gif'
         else:
             args.extend(['-vcodec', self.codec])
         extra_args = (self.extra_args if self.extra_args is not None
                       else mpl.rcParams[self._args_key])
         # For h264, the default format is yuv444p, which is not compatible
         # with quicktime (and others). Specifying yuv420p fixes playback on
-        # iOS, as well as HTML5 video in firefox and safari (on both Windows and
-        # macOS). Also fixes internet explorer. This is as of 2015/10/29.
+        # iOS, as well as HTML5 video in firefox and safari (on both Win and
+        # OSX). Also fixes internet explorer. This is as of 2015/10/29.
         if self.codec == 'h264' and '-pix_fmt' not in extra_args:
             args.extend(['-pix_fmt', 'yuv420p'])
-        # For GIF, we're telling FFmpeg to split the video stream, to generate
+        # For GIF, we're telling FFMPEG to split the video stream, to generate
         # a palette, and then use it for encoding.
         elif self.codec == 'gif' and '-filter_complex' not in extra_args:
             args.extend(['-filter_complex',
                          'split [a][b];[a] palettegen [p];[b][p] paletteuse'])
-        # For AVIF, we're telling FFmpeg to split the video stream, extract the alpha,
-        # in order to place it in a secondary stream, as needed by AVIF-in-FFmpeg.
-        elif self.codec == 'avif' and '-filter_complex' not in extra_args:
-            args.extend(['-filter_complex',
-                         'split [rgb][rgba]; [rgba] alphaextract [alpha]',
-                         '-map', '[rgb]', '-map', '[alpha]'])
         if self.bitrate > 0:
             args.extend(['-b', '%dk' % self.bitrate])  # %dk: bitrate in kbps.
         for k, v in self.metadata.items():
@@ -619,12 +601,6 @@ class FFMpegFileWriter(FFMpegBase, FileMovieWriter):
     ``-framerate``, so see also `their notes on frame rates`_ for further details.
 
     .. _their notes on frame rates: https://trac.ffmpeg.org/wiki/Slideshow#Framerates
-
-    Parameters
-    ----------
-    *args, **kwargs
-        All arguments are forwarded to `FileMovieWriter`. See
-        `FileMovieWriter` for a list of all possible parameters.
     """
     supported_formats = ['png', 'jpeg', 'tiff', 'raw', 'rgba']
 
@@ -662,10 +638,6 @@ class ImageMagickBase:
 
     _exec_key = 'animation.convert_path'
     _args_key = 'animation.convert_args'
-
-    def _supports_transparency(self):
-        suffix = Path(self.outfile).suffix
-        return suffix in {'.apng', '.avif', '.gif', '.webm', '.webp'}
 
     def _args(self):
         # ImageMagick does not recognize "raw".
@@ -770,7 +742,10 @@ class HTMLWriter(FileMovieWriter):
                            default_mode=self.default_mode)
 
         # Save embed limit, which is given in MB
-        self._bytes_limit = mpl._val_or_rc(embed_limit, 'animation.embed_limit')
+        if embed_limit is None:
+            self._bytes_limit = mpl.rcParams['animation.embed_limit']
+        else:
+            self._bytes_limit = embed_limit
         # Convert from MB to bytes
         self._bytes_limit *= 1024 * 1024
 
@@ -858,7 +833,10 @@ class HTMLWriter(FileMovieWriter):
 
 class Animation:
     """
-    Abstract base class for Animations.
+    A base class for Animations.
+
+    This class is not usable as is, and should be subclassed to provide needed
+    behavior.
 
     .. note::
 
@@ -871,7 +849,7 @@ class Animation:
     fig : `~matplotlib.figure.Figure`
         The figure object used to get needed events, such as draw or resize.
 
-    event_source : object
+    event_source : object, optional
         A class that can run a callback when desired events
         are generated, as well as be stopped and started.
 
@@ -887,7 +865,7 @@ class Animation:
     FuncAnimation,  ArtistAnimation
     """
 
-    def __init__(self, fig, event_source, blit=False):
+    def __init__(self, fig, event_source=None, blit=False):
         self._draw_was_started = False
 
         self._fig = fig
@@ -902,7 +880,6 @@ class Animation:
         # that cause the frame sequence to be iterated.
         self.frame_seq = self.new_frame_seq()
         self.event_source = event_source
-        self.event_source.add_callback(self._step)
 
         # Instead of starting the event source now, we connect to the figure's
         # draw_event, so that we only start once the figure has been drawn.
@@ -935,9 +912,13 @@ class Animation:
             return
         # First disconnect our draw event handler
         self._fig.canvas.mpl_disconnect(self._first_draw_id)
+
         # Now do any initial draw
         self._init_draw()
-        # Actually start the event_source.
+
+        # Add our callback for stepping the animation and
+        # actually start the event_source.
+        self.event_source.add_callback(self._step)
         self.event_source.start()
 
     def _stop(self, *args):
@@ -946,7 +927,7 @@ class Animation:
             self._fig.canvas.mpl_disconnect(self._resize_id)
         self._fig.canvas.mpl_disconnect(self._close_id)
         self.event_source.remove_callback(self._step)
-        self.event_source.stop()
+        self.event_source = None
 
     def save(self, filename, writer=None, fps=None, dpi=None, codec=None,
              bitrate=None, extra_args=None, metadata=None, extra_anim=None,
@@ -959,21 +940,9 @@ class Animation:
         filename : str
             The output filename, e.g., :file:`mymovie.mp4`.
 
-        writer : `AbstractMovieWriter` subclass or str, default: :rc:`animation.writer`
-            The writer used to grab the frames and create the movie file.
-            This can be an instance of an `AbstractMovieWriter` subclass or a
-            string. The builtin writers are
-
-            ==================  ==============================
-            str                 class
-            ==================  ==============================
-            'ffmpeg'            `.FFMpegWriter`
-            'ffmpeg_file'       `.FFMpegFileWriter`
-            'imagemagick'       `.ImageMagickWriter`
-            'imagemagick_file'  `.ImageMagickFileWriter`
-            'pillow'            `.PillowWriter`
-            'html'              `.HTMLWriter`
-            ==================  ==============================
+        writer : `MovieWriter` or str, default: :rc:`animation.writer`
+            A `MovieWriter` instance to use or a key that identifies a
+            class to use, such as 'ffmpeg'.
 
         fps : int, optional
             Movie frame rate (per second).  If not set, the frame rate from the
@@ -1068,8 +1037,9 @@ class Animation:
             # Convert interval in ms to frames per second
             fps = 1000. / self._interval
 
-        # Reuse the savefig DPI for ours if none is given.
-        dpi = mpl._val_or_rc(dpi, 'savefig.dpi')
+        # Re-use the savefig DPI for ours if none is given
+        if dpi is None:
+            dpi = mpl.rcParams['savefig.dpi']
         if dpi == 'figure':
             dpi = self._fig.dpi
 
@@ -1108,23 +1078,22 @@ class Animation:
         # since GUI widgets are gone. Either need to remove extra code to
         # allow for this non-existent use case or find a way to make it work.
 
+        facecolor = savefig_kwargs.get('facecolor',
+                                       mpl.rcParams['savefig.facecolor'])
+        if facecolor == 'auto':
+            facecolor = self._fig.get_facecolor()
+
         def _pre_composite_to_white(color):
             r, g, b, a = mcolors.to_rgba(color)
             return a * np.array([r, g, b]) + 1 - a
 
+        savefig_kwargs['facecolor'] = _pre_composite_to_white(facecolor)
+        savefig_kwargs['transparent'] = False   # just to be safe!
         # canvas._is_saving = True makes the draw_event animation-starting
         # callback a no-op; canvas.manager = None prevents resizing the GUI
         # widget (both are likewise done in savefig()).
-        with (writer.saving(self._fig, filename, dpi),
-              cbook._setattr_cm(self._fig.canvas, _is_saving=True, manager=None)):
-            if not writer._supports_transparency():
-                facecolor = savefig_kwargs.get('facecolor',
-                                               mpl.rcParams['savefig.facecolor'])
-                if facecolor == 'auto':
-                    facecolor = self._fig.get_facecolor()
-                savefig_kwargs['facecolor'] = _pre_composite_to_white(facecolor)
-                savefig_kwargs['transparent'] = False   # just to be safe!
-
+        with writer.saving(self._fig, filename, dpi), \
+             cbook._setattr_cm(self._fig.canvas, _is_saving=True, manager=None):
             for anim in all_anim:
                 anim._init_draw()  # Clear the initial frame
             frame_number = 0
@@ -1208,7 +1177,7 @@ class Animation:
         # of the entire figure.
         updated_ax = {a.axes for a in artists}
         # Enumerate artists to cache Axes backgrounds. We do not draw
-        # artists yet to not cache foreground from plots with shared Axes
+        # artists yet to not cache foreground from plots with shared axes
         for ax in updated_ax:
             # If we haven't cached the background for the current view of this
             # Axes object, do so now. This might not always be reliable, but
@@ -1276,7 +1245,7 @@ class Animation:
         self._resize_id = self._fig.canvas.mpl_connect('resize_event',
                                                        self._on_resize)
 
-    def to_html5_video(self, embed_limit=None, *, _writer_cls=None):
+    def to_html5_video(self, embed_limit=None):
         """
         Convert the animation to an HTML5 ``<video>`` tag.
 
@@ -1308,7 +1277,8 @@ class Animation:
         # Cache the rendering of the video as HTML
         if not hasattr(self, '_base64_video'):
             # Save embed limit, which is given in MB
-            embed_limit = mpl._val_or_rc(embed_limit, 'animation.embed_limit')
+            if embed_limit is None:
+                embed_limit = mpl.rcParams['animation.embed_limit']
 
             # Convert from MB to bytes
             embed_limit *= 1024 * 1024
@@ -1319,11 +1289,10 @@ class Animation:
                 path = Path(tmpdir, "temp.m4v")
                 # We create a writer manually so that we can get the
                 # appropriate size for the tag
-                if _writer_cls is None:
-                    _writer_cls = writers[mpl.rcParams['animation.writer']]
-                writer = _writer_cls(codec='h264',
-                                     bitrate=mpl.rcParams['animation.bitrate'],
-                                     fps=1000 / self._interval)
+                Writer = writers[mpl.rcParams['animation.writer']]
+                writer = Writer(codec='h264',
+                                bitrate=mpl.rcParams['animation.bitrate'],
+                                fps=1000. / self._interval)
                 self.save(str(path), writer=writer)
                 # Now open and base64 encode.
                 vid64 = base64.encodebytes(path.read_bytes())
@@ -1369,12 +1338,6 @@ class Animation:
             What to do when the animation ends. Must be one of ``{'loop',
             'once', 'reflect'}``. Defaults to ``'loop'`` if the *repeat*
             parameter is True, otherwise ``'once'``.
-
-        Returns
-        -------
-        str
-            An HTML representation of the animation embedded as a js object as
-            produced with the `.HTMLWriter`.
         """
         if fps is None and hasattr(self, '_interval'):
             # Convert interval in ms to frames per second
@@ -1402,19 +1365,10 @@ class Animation:
     def _repr_html_(self):
         """IPython display hook for rendering."""
         fmt = mpl.rcParams['animation.html']
-        if fmt == 'none':
-            return
-        kwargs = {}
-        if fmt == 'auto':
-            if writers.is_available('ffmpeg'):
-                fmt = 'html5'
-                kwargs['_writer_cls'] = writers['ffmpeg']
-            else:
-                fmt = 'jshtml'
         if fmt == 'html5':
-            return self.to_html5_video(**kwargs)
+            return self.to_html5_video()
         elif fmt == 'jshtml':
-            return self.to_jshtml(**kwargs)
+            return self.to_jshtml()
 
     def pause(self):
         """Pause the animation."""
@@ -1433,7 +1387,7 @@ class Animation:
 
 class TimedAnimation(Animation):
     """
-    Abstract `Animation` subclass for time-based animation.
+    `Animation` subclass for time-based animation.
 
     A new frame is drawn every *interval* milliseconds.
 
@@ -1493,11 +1447,13 @@ class TimedAnimation(Animation):
                     # Remove the resize callback if we were blitting
                     self._fig.canvas.mpl_disconnect(self._resize_id)
                 self._fig.canvas.mpl_disconnect(self._close_id)
-                self.event_source.stop()
+                self.event_source = None
                 return False
 
         self.event_source.interval = self._interval
         return True
+
+    repeat = _api.deprecate_privatize_attribute("3.7")
 
 
 class ArtistAnimation(TimedAnimation):
@@ -1741,13 +1697,13 @@ class FuncAnimation(TimedAnimation):
         self._cache_frame_data = cache_frame_data
 
         # Needs to be initialized so the draw functions work without checking
-        self._save_seq = collections.deque([], self._save_count)
+        self._save_seq = []
 
         super().__init__(fig, **kwargs)
 
         # Need to reset the saved seq, since right now it will contain data
         # for a single frame from init, which is not what we want.
-        self._save_seq.clear()
+        self._save_seq = []
 
     def new_frame_seq(self):
         # Use the generating function to generate a new frame sequence
@@ -1760,7 +1716,8 @@ class FuncAnimation(TimedAnimation):
         if self._save_seq:
             # While iterating we are going to update _save_seq
             # so make a copy to safely iterate over
-            return iter([*self._save_seq])
+            self._old_saved_seq = list(self._save_seq)
+            return iter(self._old_saved_seq)
         else:
             if self._save_count is None:
                 frame_seq = self.new_frame_seq()
@@ -1801,16 +1758,17 @@ class FuncAnimation(TimedAnimation):
             self._drawn_artists = self._init_func()
             if self._blit:
                 if self._drawn_artists is None:
-                    raise RuntimeError('When blit=True, the init_func must '
-                                       'return a sequence of Artist objects.')
+                    raise RuntimeError('The init_func must return a '
+                                       'sequence of Artist objects.')
                 for a in self._drawn_artists:
                     a.set_animated(self._blit)
-        self._save_seq.clear()
+        self._save_seq = []
 
     def _draw_frame(self, framedata):
         if self._cache_frame_data:
             # Save the data for potential saving of movies.
             self._save_seq.append(framedata)
+            self._save_seq = self._save_seq[-self._save_count:]
 
         # Call the func with framedata and args. If blitting is desired,
         # func needs to return a sequence of any artists that were modified.
@@ -1818,8 +1776,8 @@ class FuncAnimation(TimedAnimation):
 
         if self._blit:
 
-            err = RuntimeError('When blit=True, the animation function must '
-                               'return a sequence of Artist objects.')
+            err = RuntimeError('The animation function must return a sequence '
+                               'of Artist objects.')
             try:
                 # check if a sequence
                 iter(self._drawn_artists)
@@ -1836,6 +1794,8 @@ class FuncAnimation(TimedAnimation):
 
             for a in self._drawn_artists:
                 a.set_animated(self._blit)
+
+    save_count = _api.deprecate_privatize_attribute("3.7")
 
 
 def _validate_grabframe_kwargs(savefig_kwargs):

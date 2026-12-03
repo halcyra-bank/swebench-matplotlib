@@ -1,9 +1,7 @@
 """
-.. _date_concise_formatter:
-
-============================================
-Format date ticks using ConciseDateFormatter
-============================================
+================================================
+Formatting date ticks using ConciseDateFormatter
+================================================
 
 Finding good tick values and formatting the ticks for an axis that
 has date data is often a challenge.  `~.dates.ConciseDateFormatter` is
@@ -40,7 +38,10 @@ lims = [(np.datetime64('2005-02'), np.datetime64('2005-04')),
 for nn, ax in enumerate(axs):
     ax.plot(dates, y)
     ax.set_xlim(lims[nn])
-    ax.tick_params(axis='x', rotation=40, rotation_mode='xtick')
+    # rotate_labels...
+    for label in ax.get_xticklabels():
+        label.set_rotation(40)
+        label.set_horizontalalignment('right')
 axs[0].set_title('Default Date Formatter')
 plt.show()
 

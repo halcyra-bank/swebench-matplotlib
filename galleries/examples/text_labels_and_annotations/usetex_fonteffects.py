@@ -1,7 +1,7 @@
 """
-===================
-Usetex font effects
-===================
+==================
+Usetex Fonteffects
+==================
 
 This script demonstrates that font effects specified in your pdftex.map
 are now supported in usetex mode.

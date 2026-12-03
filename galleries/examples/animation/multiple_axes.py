@@ -1,6 +1,6 @@
 """
 =======================
-Multiple Axes animation
+Multiple axes animation
 =======================
 
 This example showcases:
@@ -80,5 +80,3 @@ plt.show()
 #
 #    - `matplotlib.patches.ConnectionPatch`
 #    - `matplotlib.animation.FuncAnimation`
-#
-# .. tags:: component: axes, component: animation

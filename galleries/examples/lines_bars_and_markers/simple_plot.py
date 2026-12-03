@@ -1,9 +1,9 @@
 """
-=========
-Line plot
-=========
+===========
+Simple Plot
+===========
 
-Create a basic line plot.
+Create a simple plot.
 """
 
 import matplotlib.pyplot as plt
@@ -33,8 +33,3 @@ plt.show()
 #    - `matplotlib.axes.Axes.plot` / `matplotlib.pyplot.plot`
 #    - `matplotlib.pyplot.subplots`
 #    - `matplotlib.figure.Figure.savefig`
-#
-# .. tags::
-#
-#    plot-type: line
-#    level: beginner

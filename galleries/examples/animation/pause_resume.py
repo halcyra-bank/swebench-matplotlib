@@ -1,7 +1,7 @@
 """
-=============================
-Pause and resume an animation
-=============================
+=================================
+Pausing and Resuming an Animation
+=================================
 
 This example showcases:
 

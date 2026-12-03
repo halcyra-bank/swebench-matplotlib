@@ -11,23 +11,21 @@
 # All configuration values have a default value; values that are commented out
 # serve to show the default value.
 
-from datetime import datetime, timezone
 import logging
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
-import time
 from urllib.parse import urlsplit, urlunsplit
 import warnings
-
-from packaging.version import parse as parse_version
-import sphinx
 import yaml
 
 import matplotlib
+
+from datetime import timezone
+from datetime import datetime
+import time
 
 # debug that building expected version
 print(f"Building Documentation for Matplotlib: {matplotlib.__version__}")
@@ -37,14 +35,6 @@ is_release_build = tags.has('release')  # noqa
 
 # are we running circle CI?
 CIRCLECI = 'CIRCLECI' in os.environ
-# are we deploying this build to matplotlib.org/devdocs?
-# This is a copy of the logic in .circleci/deploy-docs.sh
-DEVDOCS = (
-    CIRCLECI and
-    (os.environ.get("CIRCLE_PROJECT_USERNAME") == "matplotlib") and
-    (os.environ.get("CIRCLE_BRANCH") == "main") and
-    (not os.environ.get("CIRCLE_PULL_REQUEST", "").startswith(
-        "https://github.com/matplotlib/matplotlib/pull")))
 
 
 def _parse_skip_subdirs_file():
@@ -56,9 +46,8 @@ def _parse_skip_subdirs_file():
     but you can skip subdirectories of 'users'.  Doing this
     can make partial builds very fast.
     """
-    default_skip_subdirs = [
-        'release/prev_whats_new/*', 'users/explain/*', 'api/*', 'gallery/*',
-        'tutorials/*', 'plot_types/*', 'devel/*']
+    default_skip_subdirs = ['users/prev_whats_new/*', 'api/*', 'gallery/*',
+                            'tutorials/*', 'plot_types/*', 'devel/*']
     try:
         with open(".mpl_skip_subdirs.yaml", 'r') as fin:
             print('Reading subdirectories to skip from',
@@ -102,24 +91,11 @@ sys.path.append('.')
 # usage in the gallery.
 warnings.filterwarnings('error', append=True)
 
-# Warnings for missing glyphs occur during `savefig`, and would cause any such plot to
-# not be created. Because the exception occurs in savefig, there is no way for the plot
-# itself to ignore these warnings locally, so we must do so globally.
-warnings.filterwarnings('default', category=UserWarning,
-                        message=r'Glyph \d+ \(.+\) missing from font\(s\)')
-warnings.filterwarnings('default', category=UserWarning,
-                        message=r'Matplotlib currently does not support .+ natively\.')
-
-# Avoid warnings on import of the `colour` package for its optional dependencies.
-warnings.filterwarnings('ignore',
-                        message=r'".*" related API features are not available: ')
-
 # Add any Sphinx extension module names here, as strings. They can be
 # extensions coming with Sphinx (named 'sphinx.ext.*') or your custom ones.
 extensions = [
     'sphinx.ext.autodoc',
     'sphinx.ext.autosummary',
-    'sphinx.ext.graphviz',
     'sphinx.ext.inheritance_diagram',
     'sphinx.ext.intersphinx',
     'sphinx.ext.ifconfig',
@@ -129,24 +105,21 @@ extensions = [
     'sphinx_gallery.gen_gallery',
     'matplotlib.sphinxext.mathmpl',
     'matplotlib.sphinxext.plot_directive',
-    'matplotlib.sphinxext.roles',
     'matplotlib.sphinxext.figmpl_directive',
     'sphinxcontrib.inkscapeconverter',
+    'sphinxext.custom_roles',
     'sphinxext.github',
     'sphinxext.math_symbol_table',
     'sphinxext.missing_references',
     'sphinxext.mock_gui_toolkits',
-    'sphinxext.rcparams',
+    'sphinxext.skip_deprecated',
     'sphinxext.redirect_from',
     'sphinx_copybutton',
     'sphinx_design',
-    'sphinx_tags',
 ]
 
 exclude_patterns = [
-    'api/prev_api_changes/api_changes_*/*',
-    '**/*inc.rst',
-    'users/explain/index.rst'  # Page has no content, but required by sphinx gallery
+    'api/prev_api_changes/api_changes_*/*'
 ]
 
 exclude_patterns += skip_subdirs
@@ -157,7 +130,7 @@ def _check_dependencies():
         **{ext: ext.split(".")[0] for ext in extensions},
         # Explicitly list deps that are not extensions, or whose PyPI package
         # name does not match the (toplevel) module name.
-        "colour": 'colour-science',
+        "colorspacious": 'colorspacious',
         "mpl_sphinx_theme": 'mpl_sphinx_theme',
         "sphinxcontrib.inkscapeconverter": 'sphinxcontrib-svg2pdfconverter',
     }
@@ -171,68 +144,27 @@ def _check_dependencies():
         raise ImportError(
             "The following dependencies are missing to build the "
             f"documentation: {', '.join(missing)}")
-
-    # debug sphinx-pydata-theme and mpl-theme-version
-    if 'mpl_sphinx_theme' not in missing:
-        import pydata_sphinx_theme
-        import mpl_sphinx_theme
-        print(f"pydata sphinx theme: {pydata_sphinx_theme.__version__}")
-        print(f"mpl sphinx theme: {mpl_sphinx_theme.__version__}")
-
     if shutil.which('dot') is None:
         raise OSError(
             "No binary named dot - graphviz must be installed to build the "
             "documentation")
-    if shutil.which('latex') is None:
-        raise OSError(
-            "No binary named latex - a LaTeX distribution must be installed to build "
-            "the documentation")
 
 _check_dependencies()
 
 
 # Import only after checking for dependencies.
-import sphinx_gallery
+# gallery_order.py from the sphinxext folder provides the classes that
+# allow custom ordering of sections and subsections of the gallery
+import sphinxext.gallery_order as gallery_order
 
-if parse_version(sphinx_gallery.__version__) >= parse_version('0.16.0'):
-    gallery_order_sectionorder = 'sphinxext.gallery_order.sectionorder'
-    gallery_order_subsectionorder = 'sphinxext.gallery_order.subsectionorder'
-    clear_basic_units = 'sphinxext.util.clear_basic_units'
-    patch_header = 'sphinxext.util.patch_header'
-    matplotlib_reduced_latex_scraper = 'sphinxext.util.matplotlib_reduced_latex_scraper'
-else:
-    # gallery_order.py from the sphinxext folder provides the classes that
-    # allow custom ordering of sections and subsections of the gallery
-    from sphinxext.gallery_order import (
-        sectionorder as gallery_order_sectionorder,
-        subsectionorder as gallery_order_subsectionorder)
-    from sphinxext.util import (clear_basic_units, matplotlib_reduced_latex_scraper,
-                                patch_header)
+# The following import is only necessary to monkey patch the signature later on
+from sphinx_gallery import gen_rst
 
-if parse_version(sphinx_gallery.__version__) >= parse_version('0.17.0'):
-    sg_matplotlib_animations = (True, 'mp4')
-else:
-    sg_matplotlib_animations = True
-
-
-# Prevent plt.show() from emitting a non-GUI backend warning.
-warnings.filterwarnings('ignore', category=UserWarning,
-                        message=r'(\n|.)*is non-interactive, and thus cannot be shown')
-
-
-# hack to catch sphinx-gallery 17.0 warnings
-def tutorials_download_error(record):
-    if re.match("download file not readable: .*tutorials_(python|jupyter).zip",
-                record.msg):
-        return False
-
-
-logger = logging.getLogger('sphinx')
-logger.addFilter(tutorials_download_error)
+# On Linux, prevent plt.show() from emitting a non-GUI backend warning.
+os.environ.pop("DISPLAY", None)
 
 autosummary_generate = True
 autodoc_typehints = "none"
-autodoc_mock_imports = ["pytest"]
 
 # we should ignore warnings coming from importing deprecated modules for
 # autodoc purposes, as this will disappear automatically when they are removed
@@ -242,20 +174,6 @@ warnings.filterwarnings('ignore', category=DeprecationWarning,
 
 autodoc_docstring_signature = True
 autodoc_default_options = {'members': None, 'undoc-members': None}
-
-
-def autodoc_process_bases(app, name, obj, options, bases):
-    """
-    Hide pybind11 base object from inheritance tree.
-
-    Note, *bases* must be modified in place.
-    """
-    for cls in bases[:]:
-        if not isinstance(cls, type):
-            continue
-        if cls.__module__ == 'pybind11_builtins' and cls.__name__ == 'pybind11_object':
-            bases.remove(cls)
-
 
 # make sure to ignore warnings that stem from simply inspecting deprecated
 # class-level attributes
@@ -267,24 +185,36 @@ nitpicky = True
 missing_references_write_json = False
 missing_references_warn_unused_ignores = False
 
-
 intersphinx_mapping = {
     'Pillow': ('https://pillow.readthedocs.io/en/stable/', None),
     'cycler': ('https://matplotlib.org/cycler/', None),
     'dateutil': ('https://dateutil.readthedocs.io/en/stable/', None),
     'ipykernel': ('https://ipykernel.readthedocs.io/en/latest/', None),
     'numpy': ('https://numpy.org/doc/stable/', None),
-    'pandas': ('https://pandas.pydata.org/docs/', None),
+    'pandas': ('https://pandas.pydata.org/pandas-docs/stable/', None),
     'pytest': ('https://pytest.org/en/stable/', None),
     'python': ('https://docs.python.org/3/', None),
-    'scipy': ('https://docs.scipy.org/doc/scipy/', 'https://static.scipy.org/doc/scipy/objects.inv'),
+    'scipy': ('https://docs.scipy.org/doc/scipy/', None),
     'tornado': ('https://www.tornadoweb.org/en/stable/', None),
-    'wx': ('https://docs.wxpython.org/', None),
     'xarray': ('https://docs.xarray.dev/en/stable/', None),
-    'meson-python': ('https://mesonbuild.com/meson-python/', None),
-    'pip': ('https://pip.pypa.io/en/stable/', None),
 }
 
+
+# Sphinx gallery configuration
+
+def matplotlib_reduced_latex_scraper(block, block_vars, gallery_conf,
+                                     **kwargs):
+    """
+    Reduce srcset when creating a PDF.
+
+    Because sphinx-gallery runs *very* early, we cannot modify this even in the
+    earliest builder-inited signal. Thus we do it at scraping time.
+    """
+    from sphinx_gallery.scrapers import matplotlib_scraper
+
+    if gallery_conf['builder_name'] == 'latex':
+        gallery_conf['image_srcset'] = []
+    return matplotlib_scraper(block, block_vars, gallery_conf, **kwargs)
 
 gallery_dirs = [f'{ed}' for ed in
                 ['gallery', 'tutorials', 'plot_types', 'users/explain']
@@ -296,8 +226,7 @@ for gd in gallery_dirs:
     example_dirs += [f'../galleries/{gd}']
 
 sphinx_gallery_conf = {
-    'backreferences_dir': Path('api', '_as_gen'),
-    'minigallery_sort_order': 'sphinxext.gallery_order.preserve_order',
+    'backreferences_dir': Path('api') / Path('_as_gen'),
     # Compression is a significant effort that we skip for local and CI builds.
     'compress_images': ('thumbnails', 'images') if is_release_build else (),
     'doc_module': ('matplotlib', 'mpl_toolkits'),
@@ -305,28 +234,24 @@ sphinx_gallery_conf = {
     'filename_pattern': '^((?!sgskip).)*$',
     'gallery_dirs': gallery_dirs,
     'image_scrapers': (matplotlib_reduced_latex_scraper, ),
-    # Keep high-DPI images in deployed documentation, but avoid generating the
-    # additional renders for pull-request builds.
-    'image_srcset': ["2x"] if is_release_build else [],
+    'image_srcset': ["2x"],
     'junit': '../test-results/sphinx-gallery/junit.xml' if CIRCLECI else '',
-    'matplotlib_animations': sg_matplotlib_animations,
+    'matplotlib_animations': True,
     'min_reported_time': 1,
     'plot_gallery': 'True',  # sphinx-gallery/913
-    'reference_url': {'matplotlib': None, 'mpl_toolkits': None},
-    'prefer_full_module': {r'mpl_toolkits\.'},
+    'reference_url': {'matplotlib': None},
     'remove_config_comments': True,
-    'reset_modules': ('matplotlib', clear_basic_units, patch_header),
-    'subsection_order': gallery_order_sectionorder,
+    'reset_modules': (
+        'matplotlib',
+        # clear basic_units module to re-register with unit registry on import
+        lambda gallery_conf, fname: sys.modules.pop('basic_units', None)
+    ),
+    'subsection_order': gallery_order.sectionorder,
     'thumbnail_size': (320, 224),
-    'within_subsection_order': gallery_order_subsectionorder,
+    'within_subsection_order': gallery_order.subsectionorder,
     'capture_repr': (),
     'copyfile_regex': r'.*\.rst',
 }
-
-if parse_version(sphinx_gallery.__version__) >= parse_version('0.17.0'):
-    sphinx_gallery_conf['parallel'] = True
-    # Any warnings from joblib turned into errors may cause a deadlock.
-    warnings.filterwarnings('default', category=UserWarning, module='joblib')
 
 if 'plot_gallery=0' in sys.argv:
     # Gallery images are not created.  Suppress warnings triggered where other
@@ -347,21 +272,34 @@ if 'plot_gallery=0' in sys.argv:
     logger = logging.getLogger('sphinx')
     logger.addFilter(gallery_image_warning_filter)
 
-# Sphinx tags configuration
-tags_create_tags = True
-tags_page_title = "All tags"
-tags_create_badges = True
-tags_badge_colors = {
-    "animation": "primary",
-    "component:*": "secondary",
-    "event-handling": "success",
-    "interactivity:*": "dark",
-    "plot-type:*": "danger",
-    "*": "light"  # default value
-}
 
 mathmpl_fontsize = 11.0
 mathmpl_srcset = ['2x']
+
+# Monkey-patching gallery header to include search keywords
+gen_rst.EXAMPLE_HEADER = """
+.. DO NOT EDIT.
+.. THIS FILE WAS AUTOMATICALLY GENERATED BY SPHINX-GALLERY.
+.. TO MAKE CHANGES, EDIT THE SOURCE PYTHON FILE:
+.. "{0}"
+.. LINE NUMBERS ARE GIVEN BELOW.
+
+.. only:: html
+
+    .. meta::
+        :keywords: codex
+
+    .. note::
+        :class: sphx-glr-download-link-note
+
+        :ref:`Go to the end <sphx_glr_download_{1}>`
+        to download the full example code{2}
+
+.. rst-class:: sphx-glr-example-title
+
+.. _sphx_glr_{1}:
+
+"""
 
 # Add any paths that contain templates here, relative to this directory.
 templates_path = ['_templates']
@@ -372,8 +310,8 @@ source_suffix = '.rst'
 # This is the default encoding, but it doesn't hurt to be explicit
 source_encoding = "utf-8"
 
-# The toplevel toctree document.
-root_doc = 'index'
+# The toplevel toctree document (renamed to root_doc in Sphinx 4.0)
+root_doc = master_doc = 'users/index'
 
 # General substitutions.
 try:
@@ -461,9 +399,6 @@ def add_html_cache_busting(app, pagename, templatename, context, doctree):
     This adds the Matplotlib version as a query to the link reference in the
     HTML, if the path is not absolute (i.e., it comes from the `_static`
     directory) and doesn't already have a query.
-
-    .. note:: Sphinx 7.1 provides asset checksums; so this hook only runs on
-              Sphinx 7.0 and earlier.
     """
     from sphinx.builders.html import Stylesheet, JavaScript
 
@@ -516,35 +451,22 @@ html_theme_options = {
     "switcher": {
         # Add a unique query to the switcher.json url.  This will be ignored by
         # the server, but will be used as part of the key for caching by browsers
-        # so when we do a new meso release the switcher will update "promptly" on
+        # so when we do a new minor release the switcher will update "promptly" on
         # the stable and devdocs.
-        "json_url": (
-            "https://output.circle-artifacts.com/output/job/"
-            f"{os.environ['CIRCLE_WORKFLOW_JOB_ID']}/artifacts/"
-            f"{os.environ['CIRCLE_NODE_INDEX']}"
-            "/doc/build/html/_static/switcher.json" if CIRCLECI and not DEVDOCS else
-            f"https://matplotlib.org/devdocs/_static/switcher.json?{SHA}"
-        ),
+        "json_url": f"https://matplotlib.org/devdocs/_static/switcher.json?{SHA}",
         "version_match": (
-            matplotlib.__version__
-            if matplotlib.__version_info__.releaselevel == 'final'
-            else 'dev')
+            # The start version to show. This must be in switcher.json.
+            # We either go to 'stable' or to 'devdocs'
+            'stable' if matplotlib.__version_info__.releaselevel == 'final'
+            else 'devdocs')
     },
     "navbar_end": ["theme-switcher", "version-switcher", "mpl_icon_links"],
-    "navbar_persistent": ["search-button"],
-    "footer_start": ["copyright", "sphinx-version", "doc_version"],
-    # We override the announcement template from pydata-sphinx-theme, where
-    # this special value indicates the use of the unreleased banner. If we need
-    # an actual announcement, then just place the text here as usual.
-    "announcement": "unreleased" if not is_release_build else "",
-    "show_version_warning_banner": True,
+    "secondary_sidebar_items": "page-toc.html",
+     "footer_start": ["copyright", "sphinx-version", "doc_version"],
 }
 include_analytics = is_release_build
 if include_analytics:
-    html_theme_options["analytics"] = {
-        "plausible_analytics_domain": "matplotlib.org",
-        "plausible_analytics_url": "https://views.scientific-python.org/js/script.js"
-    }
+    html_theme_options["analytics"] = {"google_analytics_id": "UA-55954603-1"}
 
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
@@ -572,18 +494,12 @@ html_index = 'index.html'
 html_sidebars = {
     "index": [
         # 'sidebar_announcement.html',
+        "sidebar_versions.html",
         "cheatsheet_sidebar.html",
         "donate_sidebar.html",
     ],
-    # no sidebar for release notes, because that page is only a collection of links
-    # to sub-pages. The sidebar would repeat all the titles of the sub-pages and
-    # thus basically repeat all the content of the page.
-    "release/release_notes": ["empty_sidebar.html"],
     # '**': ['localtoc.html', 'pagesource.html']
 }
-
-# Don't include link to doc source files
-html_show_sourcelink = False
 
 # Copies only relevant code, not the '>>>' prompt
 copybutton_prompt_text = r'>>> |\.\.\. '
@@ -763,14 +679,16 @@ texinfo_documents = [
 numpydoc_show_class_members = False
 
 # We want to prevent any size limit, as we'll add scroll bars with CSS.
-inheritance_graph_attrs = dict(size='1000.0', splines='polyline')
+inheritance_graph_attrs = dict(dpi=100, size='1000.0', splines='polyline')
 # Also remove minimum node dimensions, and increase line size a bit.
 inheritance_node_attrs = dict(height=0.02, margin=0.055, penwidth=1,
                               width=0.01)
 inheritance_edge_attrs = dict(penwidth=1)
 
 graphviz_dot = shutil.which('dot')
-graphviz_output_format = 'svg'
+# Still use PNG until SVG linking is fixed
+# https://github.com/sphinx-doc/sphinx/issues/3176
+# graphviz_output_format = 'svg'
 
 # -----------------------------------------------------------------------------
 # Source code links
@@ -780,6 +698,7 @@ link_github = True
 
 if link_github:
     import inspect
+    from packaging.version import parse
 
     extensions.append('sphinx.ext.linkcode')
 
@@ -835,22 +754,12 @@ if link_github:
         if not fn.startswith(('matplotlib/', 'mpl_toolkits/')):
             return None
 
-        version = parse_version(matplotlib.__version__)
+        version = parse(matplotlib.__version__)
         tag = 'main' if version.is_devrelease else f'v{version.public}'
         return ("https://github.com/matplotlib/matplotlib/blob"
                 f"/{tag}/lib/{fn}{linespec}")
 else:
     extensions.append('sphinx.ext.viewcode')
-
-
-def disable_warning_banner_for_devel(app, pagename, templatename, context, doctree):
-    """Hide the version warning on pages that redirect to devdocs.
-
-    The stable-version link on these pages leads back to the same development
-    page, so the warning is misleading.
-    """
-    if pagename.startswith('devel/'):
-        context['theme_show_version_warning_banner'] = False
 
 
 # -----------------------------------------------------------------------------
@@ -863,8 +772,5 @@ def setup(app):
         bld_type = 'rel'
     app.add_config_value('skip_sub_dirs', 0, '')
     app.add_config_value('releaselevel', bld_type, 'env')
-    app.connect('autodoc-process-bases', autodoc_process_bases)
-    if sphinx.version_info[:2] < (7, 1):
-        app.connect('html-page-context', add_html_cache_busting, priority=1000)
-    app.connect('html-page-context', disable_warning_banner_for_devel, priority=400)
-    app.config.autodoc_use_legacy_class_based = True
+    app.add_js_file('image-rotator.js')
+    app.connect('html-page-context', add_html_cache_busting, priority=1000)

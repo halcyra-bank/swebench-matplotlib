@@ -4,14 +4,13 @@ mplcvd -- an example of figure hook
 
 To use this hook, ensure that this module is in your ``PYTHONPATH``, and set
 ``rcParams["figure.hooks"] = ["mplcvd:setup"]``.  This hook depends on
-the ``colour-science`` third-party module.
+the ``colorspacious`` third-party module.
 """
 
 import functools
 from pathlib import Path
 
-import colour
-from PIL import Image
+import colorspacious
 
 import numpy as np
 
@@ -20,9 +19,9 @@ _BUTTON_HELP = "Simulate color vision deficiencies"
 _MENU_ENTRIES = {
     "None": None,
     "Greyscale": "greyscale",
-    "Deuteranopia": "Deuteranomaly",
-    "Protanopia": "Protanomaly",
-    "Tritanopia": "Tritanomaly",
+    "Deuteranopia": "deuteranomaly",
+    "Protanopia": "protanomaly",
+    "Tritanopia": "tritanomaly",
 }
 
 
@@ -43,7 +42,7 @@ def _get_color_filter(name):
         - ``"tritanopia"``: Simulate the rare form of blue-yellow
           colorblindness.
 
-        Color conversions use `colour-science <https://www.colour-science.org/>`_.
+        Color conversions use `colorspacious`_.
 
     Returns
     -------
@@ -64,21 +63,18 @@ def _get_color_filter(name):
         return None
 
     elif name == "greyscale":
+        rgb_to_jch = colorspacious.cspace_converter("sRGB1", "JCh")
+        jch_to_rgb = colorspacious.cspace_converter("JCh", "sRGB1")
+
         def convert(im):
-            xyz = colour.sRGB_to_XYZ(im)
-            lab = colour.XYZ_to_CAM02UCS(xyz)
-            lab[..., 1] = lab[..., 2] = 0
-            xyz = colour.CAM02UCS_to_XYZ(lab)
-            im = colour.XYZ_to_sRGB(xyz)
+            greyscale_JCh = rgb_to_jch(im)
+            greyscale_JCh[..., 1] = 0
+            im = jch_to_rgb(greyscale_JCh)
             return im
 
     else:
-        def convert(im):
-            linear = colour.models.eotf_sRGB(im)
-            m = colour.matrix_cvd_Machado2009(name, severity=1)
-            linear_cvd = colour.apply_matrix_colour_correction(linear, m)
-            cvd = colour.models.eotf_inverse_sRGB(linear_cvd)
-            return cvd
+        cvd_space = {"name": "sRGB1+CVD", "cvd_type": name, "severity": 100}
+        convert = colorspacious.cspace_converter(cvd_space, "sRGB1")
 
     def filter_func(im, dpi):
         alpha = None
@@ -107,7 +103,7 @@ def setup(figure):
             break
     if pkg == "gi":
         _setup_gtk(tb)
-    elif pkg in ("PyQt5", "PyQt6", "PySide6"):
+    elif pkg in ("PyQt5", "PySide2", "PyQt6", "PySide6"):
         _setup_qt(tb)
     elif pkg == "tkinter":
         _setup_tk(tb)
@@ -293,7 +289,8 @@ if __name__ == '__main__':
     fig.colorbar(imt)
 
     # A sample image
-    photo = Image.open(cbook.get_sample_data("grace_hopper.jpg"))
+    with cbook.get_sample_data('grace_hopper.jpg') as image_file:
+        photo = plt.imread(image_file)
     axd['photo'].imshow(photo)
 
     th = np.linspace(0, 2*np.pi, 1024)

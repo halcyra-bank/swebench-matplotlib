@@ -1,7 +1,7 @@
 """
-=============================================
-Gridspec for multi-column/row subplot layouts
-=============================================
+=======================================================
+Using Gridspec to make multi-column/row subplot layouts
+=======================================================
 
 `.GridSpec` is a flexible way to layout
 subplot grids.  Here is an example with a 3x3 grid, and
@@ -32,9 +32,3 @@ fig.suptitle("GridSpec")
 format_axes(fig)
 
 plt.show()
-
-# %%
-# .. tags::
-#
-#    component: subplot
-#    level: intermediate

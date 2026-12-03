@@ -1,7 +1,7 @@
 """
-====================
-Annotate polar plots
-====================
+================
+Annotation Polar
+================
 
 This example shows how to create an annotation on a polar graph.
 

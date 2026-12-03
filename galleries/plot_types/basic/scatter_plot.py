@@ -2,7 +2,6 @@
 =============
 scatter(x, y)
 =============
-A scatter plot of y versus x with varying marker size and/or color.
 
 See `~matplotlib.axes.Axes.scatter`.
 """

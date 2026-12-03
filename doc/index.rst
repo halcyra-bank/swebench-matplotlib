@@ -1,3 +1,5 @@
+:orphan:
+
 .. title:: Matplotlib documentation
 
 .. module:: matplotlib
@@ -7,152 +9,100 @@
 Matplotlib |release| documentation
 ##################################
 
-
 Matplotlib is a comprehensive library for creating static, animated,
-and interactive visualizations.
+and interactive visualizations in Python.
 
-Install
-=======
+************
+Installation
+************
 
-.. include:: install/quick_install.inc.rst
+.. grid:: 1 1 2 2
 
-.. toctree::
-    :hidden:
+    .. grid-item::
 
-    install/index
+        Install using `pip <https://pypi.org/project/matplotlib>`__:
 
-Learn
-=====
+        .. code-block:: bash
+
+            pip install matplotlib
+
+    .. grid-item::
+
+        Install using `conda <https://docs.continuum.io/anaconda/>`__:
+
+        .. code-block:: bash
+
+            conda install -c conda-forge matplotlib
+
+Further details are available in the :doc:`Installation Guide <users/installing/index>`.
+
+
+******************
+Learning resources
+******************
 
 .. grid:: 1 1 2 2
 
     .. grid-item-card::
         :padding: 2
-        :columns: 6
 
-        **How to use Matplotlib?**
+        Tutorials
         ^^^
-        .. toctree::
-            :maxdepth: 1
 
-            users/explain/quick_start
-            User guide <users/index.rst>
-            tutorials/index.rst
-            users/faq.rst
+        - :ref:`Quick-start guide <quick_start>`
+        - :doc:`Plot types <plot_types/index>`
+        - :ref:`users-guide-using`
+        - :doc:`External learning resources <users/resources/index>`
 
     .. grid-item-card::
         :padding: 2
-        :columns: 6
 
-        **What can Matplotlib do?**
+        How-tos
         ^^^
-        .. toctree::
-            :maxdepth: 1
 
-            plot_types/index.rst
-            gallery/index.rst
-
+        - :doc:`Example gallery <gallery/index>`
+        - :doc:`Matplotlib FAQ <users/faq/index>`
 
     .. grid-item-card::
         :padding: 2
-        :columns: 12
 
-        **Reference**
+        Understand how Matplotlib works
         ^^^
 
-        .. grid:: 1 1 2 2
-            :class-row: sd-align-minor-center
+        - :ref:`users-guide-explain` in the :doc:`Users guide
+          <users/index>` has a number of advanced topics.
 
-            .. grid-item::
+    .. grid-item-card::
+        :padding: 2
 
-                .. toctree::
-                    :maxdepth: 1
+        Reference
+        ^^^
 
-                    API reference <api/index>
-                    Figure methods <api/figure_api>
-                    Plotting methods <api/axes_api>
+        - :doc:`API Reference <api/index>`
+        - :doc:`Axes API <api/axes_api>` for most plotting methods
+        - :doc:`Figure API <api/figure_api>` for figure-level methods
+        - Top-level interfaces to create:
 
-
-            .. grid-item::
-
-                Top-level interfaces to create:
-
-                - figures: `.pyplot.figure`
-                - subplots: `.pyplot.subplots`, `.pyplot.subplot_mosaic`
-
-Community
-=========
-
-.. grid:: 1 1 2 2
-    :class-row: sd-align-minor-center
-
-    .. grid-item::
-
-        .. rst-class:: section-toc
-        .. toctree::
-            :maxdepth: 2
-
-            users/resources/index.rst
-
-    .. grid-item::
-
-        :octicon:`link-external;1em;sd-text-info` `Third-party packages <https://matplotlib.org/mpl-third-party/>`_,
-
-        provide custom, domain specific, and experimental features, including
-        styles, colors, more plot types and backends, and alternative
-        interfaces.
-
-What's new
-==========
-
-.. grid:: 1 1 2 2
-
-    .. grid-item::
-
-       Learn about new features and API changes.
-
-    .. grid-item::
-
-        .. toctree::
-            :maxdepth: 1
-
-            release/release_notes.rst
+          - Figures (`.pyplot.figure`)
+          - Subplots (`.pyplot.subplots`, `.pyplot.subplot_mosaic`)
 
 
-Contribute
-==========
+********************
+Third-party packages
+********************
 
-.. grid:: 1 1 2 2
-    :class-row: sd-align-minor-center
+There are many `Third-party packages
+<https://matplotlib.org/mpl-third-party/>`_ built on top of and extending
+Matplotlib.
 
-    .. grid-item::
 
-        Matplotlib is a community project maintained for and by its users. See
-        :ref:`developers-guide-index` for the many ways you can help!
+************
+Contributing
+************
 
-    .. grid-item::
-        .. rst-class:: section-toc
-        .. toctree::
-            :maxdepth: 2
+Matplotlib is a community project maintained for and by its users.  There are many ways
+you can help!
 
-            devel/index.rst
-
-About us
-========
-
-.. grid:: 1 1 2 2
-    :class-row: sd-align-minor-center
-
-    .. grid-item::
-
-        Matplotlib was created by neurobiologist John Hunter to work with EEG
-        data. It grew to be used and developed by many people in many
-        different fields. John's goal was that Matplotlib make easy things easy
-        and hard things possible.
-
-    .. grid-item::
-        .. rst-class:: section-toc
-        .. toctree::
-            :maxdepth: 2
-
-            project/index.rst
+- Help other users `on discourse <https://discourse.matplotlib.org>`__
+- report a bug or request a feature `on GitHub <https://github.com/matplotlib/matplotlib/issues>`__
+- or improve the :ref:`documentation and code <developers-guide-index>`

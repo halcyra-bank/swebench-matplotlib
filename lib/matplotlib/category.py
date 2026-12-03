@@ -17,7 +17,7 @@ import logging
 
 import numpy as np
 
-from matplotlib import _api, cbook, ticker, units
+from matplotlib import _api, ticker, units
 
 
 _log = logging.getLogger(__name__)
@@ -55,8 +55,7 @@ class StrCategoryConverter(units.ConversionInterface):
         values = np.atleast_1d(np.array(value, dtype=object))
         # force an update so it also does type checking
         unit.update(values)
-        s = np.vectorize(unit._mapping.__getitem__, otypes=[float])(values)
-        return s if not cbook.is_scalar_or_string(value) else s[0]
+        return np.vectorize(unit._mapping.__getitem__, otypes=[float])(values)
 
     @staticmethod
     def axisinfo(unit, axis):
@@ -196,20 +195,6 @@ class UnitData:
                 return False
         return True
 
-    def __getstate__(self):
-        return {
-            **vars(self),
-            # itertools.count objects cannot be pickled on Python 3.14+;
-            # the next value of the counter is the number of mapped values,
-            # as update() advances it exactly once per new value.
-            "_counter": len(self._mapping),
-        }
-
-    def __setstate__(self, state):
-        next_counter = state.pop("_counter")
-        vars(self).update(state)
-        self._counter = itertools.count(next_counter)
-
     def update(self, data):
         """
         Map new values to integer identifiers.
@@ -242,8 +227,7 @@ class UnitData:
 
 
 # Register the converter with Matplotlib's unit framework
-# Intentionally set to a single instance
-units.registry[str] = \
-    units.registry[np.str_] = \
-    units.registry[bytes] = \
-    units.registry[np.bytes_] = StrCategoryConverter()
+units.registry[str] = StrCategoryConverter()
+units.registry[np.str_] = StrCategoryConverter()
+units.registry[bytes] = StrCategoryConverter()
+units.registry[np.bytes_] = StrCategoryConverter()

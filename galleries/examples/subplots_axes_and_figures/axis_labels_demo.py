@@ -1,6 +1,6 @@
 """
 ===================
-Axis label position
+Axis Label Position
 ===================
 
 Choose axis label position when calling `~.Axes.set_xlabel` and
@@ -18,10 +18,3 @@ cbar = fig.colorbar(sc)
 cbar.set_label("ZLabel", loc='top')
 
 plt.show()
-
-# %%
-# .. tags::
-#
-#    component: axis
-#    styling: position
-#    level: beginner

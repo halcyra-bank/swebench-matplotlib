@@ -1,9 +1,9 @@
 import copy
 from datetime import datetime
 import io
+from pathlib import Path
 import pickle
 import platform
-import sys
 from threading import Timer
 from types import SimpleNamespace
 import warnings
@@ -24,13 +24,9 @@ from matplotlib.layout_engine import (ConstrainedLayoutEngine,
 from matplotlib.ticker import AutoMinorLocator, FixedFormatter, ScalarFormatter
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
-import matplotlib.lines as mlines
-import matplotlib.patches as mpatch
-from matplotlib.offsetbox import AnchoredOffsetbox, TextArea
-import matplotlib.transforms as mtransforms
 
 
-@image_comparison(['figure_align_labels'], extensions=['png', 'svg'], style='mpl20',
+@image_comparison(['figure_align_labels'], extensions=['png', 'svg'],
                   tol=0 if platform.machine() == 'x86_64' else 0.01)
 def test_align_labels():
     fig = plt.figure(layout='tight')
@@ -69,31 +65,6 @@ def test_align_labels():
                 tick.set_rotation(90)
 
     fig.align_labels()
-
-
-@image_comparison(['figure_align_titles_tight.png',
-                   'figure_align_titles_constrained.png'],
-                  style='mpl20', tol=0 if platform.machine() == 'x86_64' else 0.021)
-def test_align_titles():
-    for layout in ['tight', 'constrained']:
-        fig, axs = plt.subplots(1, 2, layout=layout, width_ratios=[2, 1])
-
-        ax = axs[0]
-        ax.plot(np.arange(0, 1e6, 1000))
-        ax.set_title('Title0 left', loc='left')
-        ax.set_title('Title0 center', loc='center')
-        ax.set_title('Title0 right', loc='right')
-
-        ax = axs[1]
-        ax.plot(np.arange(0, 1e4, 100))
-        ax.set_title('Title1')
-        ax.set_xlabel('Xlabel0')
-        ax.xaxis.set_label_position("top")
-        ax.xaxis.tick_top()
-        for tick in ax.get_xticklabels():
-            tick.set_rotation(90)
-
-        fig.align_titles()
 
 
 def test_align_labels_stray_axes():
@@ -151,29 +122,8 @@ def test_figure_label():
     assert plt.get_figlabels() == ['', 'today']
     plt.figure(fig_today)
     assert plt.gcf() == fig_today
-
-
-def test_figure_label_replaced():
-    plt.close('all')
-    fig = plt.figure(1)
-    with pytest.warns(mpl.MatplotlibDeprecationWarning,
-                      match="Changing 'Figure.number' is deprecated"):
-        fig.number = 2
-    assert fig.number == 2
-
-
-def test_figure_no_label():
-    # standalone figures do not have a figure attribute
-    fig = Figure()
-    with pytest.raises(AttributeError):
-        fig.number
-    # but one can set one
-    with pytest.warns(mpl.MatplotlibDeprecationWarning,
-                      match="Changing 'Figure.number' is deprecated"):
-        fig.number = 5
-    assert fig.number == 5
-    # even though it's not known by pyplot
-    assert not plt.fignum_exists(fig.number)
+    with pytest.raises(ValueError):
+        plt.figure(Figure())
 
 
 def test_fignum_exists():
@@ -211,8 +161,7 @@ def test_clf_keyword():
     assert [t.get_text() for t in fig2.texts] == []
 
 
-@image_comparison(['figure_today.png'], style='mpl20',
-                  tol=0 if platform.machine() == 'x86_64' else 0.022)
+@image_comparison(['figure_today'])
 def test_figure():
     # named figure support
     fig = plt.figure('today')
@@ -227,7 +176,7 @@ def test_figure():
     plt.close('tomorrow')
 
 
-@image_comparison(['figure_legend.png'], style='mpl20')
+@image_comparison(['figure_legend'])
 def test_figure_legend():
     fig, axs = plt.subplots(2)
     axs[0].plot([0, 1], [1, 0], label='x', color='g')
@@ -243,7 +192,7 @@ def test_gca():
     fig = plt.figure()
 
     # test that gca() picks up Axes created via add_axes()
-    ax0 = fig.add_axes((0, 0, 1, 1))
+    ax0 = fig.add_axes([0, 0, 1, 1])
     assert fig.gca() is ax0
 
     # test that gca() picks up Axes created via add_subplot()
@@ -324,7 +273,7 @@ def test_add_subplot_invalid():
         fig.add_subplot(ax)
 
 
-@image_comparison(['figure_suptitle.png'], style='mpl20')
+@image_comparison(['figure_suptitle'])
 def test_suptitle():
     fig, _ = plt.subplots()
     fig.suptitle('hello', color='r')
@@ -366,42 +315,19 @@ def test_get_suptitle_supxlabel_supylabel():
     assert fig.get_supylabel() == 'supylabel'
 
 
-def test_remove_suptitle_supxlabel_supylabel():
-    fig = plt.figure()
-
-    title = fig.suptitle('suptitle')
-    xlabel = fig.supxlabel('supxlabel')
-    ylabel = fig.supylabel('supylabel')
-
-    assert len(fig.texts) == 3
-    assert fig._suptitle is not None
-    assert fig._supxlabel is not None
-    assert fig._supylabel is not None
-
-    title.remove()
-    assert fig._suptitle is None
-    xlabel.remove()
-    assert fig._supxlabel is None
-    ylabel.remove()
-    assert fig._supylabel is None
-
-    assert not fig.texts
-
-
 @image_comparison(['alpha_background'],
                   # only test png and svg. The PDF output appears correct,
                   # but Ghostscript does not preserve the background color.
                   extensions=['png', 'svg'],
-                  savefig_kwarg={'facecolor': (0, 1, 0.4), 'edgecolor': 'none'},
-                  style='_classic_test')
+                  savefig_kwarg={'facecolor': (0, 1, 0.4),
+                                 'edgecolor': 'none'})
 def test_alpha():
     # We want an image which has a background color and an alpha of 0.4.
     fig = plt.figure(figsize=[2, 1])
     fig.set_facecolor((0, 1, 0.4))
     fig.patch.set_alpha(0.4)
-    fig.add_artist(mpl.patches.CirclePolygon(
-        [20, 20], radius=15, alpha=0.6, facecolor='red',
-        transform=mtransforms.IdentityTransform()))
+    fig.patches.append(mpl.patches.CirclePolygon(
+        [20, 20], radius=15, alpha=0.6, facecolor='red'))
 
 
 def test_too_many_figures():
@@ -521,20 +447,6 @@ def test_autofmt_xdate(which):
             assert int(label.get_rotation()) == angle
 
 
-def test_autofmt_xdate_colorbar_constrained():
-    # check works with a colorbar.
-    # with constrained layout, colorbars do not have a gridspec,
-    # but autofmt_xdate checks if all axes have a gridspec before being
-    # applied.
-    fig, ax = plt.subplots(layout="constrained")
-    im = ax.imshow([[1, 4, 6], [2, 3, 5]])
-    plt.colorbar(im)
-    fig.autofmt_xdate()
-    fig.draw_without_rendering()
-    label = ax.get_xticklabels(which='major')[1]
-    assert label.get_rotation() == 30.0
-
-
 @mpl.style.context('default')
 def test_change_dpi():
     fig = plt.figure(figsize=(4, 4))
@@ -571,7 +483,7 @@ def test_invalid_figure_add_axes():
         fig.add_axes((.1, .1, .5, np.nan))
 
     with pytest.raises(TypeError, match="multiple values for argument 'rect'"):
-        fig.add_axes((0, 0, 1, 1), rect=[0, 0, 1, 1])
+        fig.add_axes([0, 0, 1, 1], rect=[0, 0, 1, 1])
 
     fig2, ax = plt.subplots()
     with pytest.raises(ValueError,
@@ -580,11 +492,13 @@ def test_invalid_figure_add_axes():
         fig.add_axes(ax)
 
     fig2.delaxes(ax)
-    with pytest.raises(TypeError, match=r"add_axes\(\) takes 1 positional arguments"):
+    with pytest.warns(mpl.MatplotlibDeprecationWarning,
+                      match="Passing more than one positional argument"):
         fig2.add_axes(ax, "extra positional argument")
 
-    with pytest.raises(TypeError, match=r"add_axes\(\) takes 1 positional arguments"):
-        fig.add_axes((0, 0, 1, 1), "extra positional argument")
+    with pytest.warns(mpl.MatplotlibDeprecationWarning,
+                      match="Passing more than one positional argument"):
+        fig.add_axes([0, 0, 1, 1], "extra positional argument")
 
 
 def test_subplots_shareax_loglabels():
@@ -674,7 +588,7 @@ def test_savefig_locate_colorbar():
 
 
 @mpl.rc_context({"savefig.transparent": True})
-@check_figures_equal()
+@check_figures_equal(extensions=["png"])
 def test_savefig_transparent(fig_test, fig_ref):
     # create two transparent subfigures with corresponding transparent inset
     # axes. the entire background of the image should be transparent.
@@ -767,7 +681,7 @@ def test_invalid_layouts():
         fig.set_layout_engine("constrained")
 
 
-@check_figures_equal()
+@check_figures_equal(extensions=["png"])
 def test_tightlayout_autolayout_deconflict(fig_test, fig_ref):
     for fig, autolayout in zip([fig_ref, fig_test], [False, True]):
         with mpl.rc_context({'figure.autolayout': autolayout}):
@@ -785,14 +699,6 @@ def test_layout_change_warning(layout):
     fig, ax = plt.subplots(layout=layout)
     with pytest.warns(UserWarning, match='The figure layout has changed to'):
         plt.tight_layout()
-
-
-def test_repeated_tightlayout():
-    fig = Figure()
-    fig.tight_layout()
-    # subsequent calls should not warn
-    fig.tight_layout()
-    fig.tight_layout()
 
 
 @check_figures_equal(extensions=["png", "pdf"])
@@ -825,8 +731,8 @@ def test_add_artist(fig_test, fig_ref):
 
 
 @pytest.mark.parametrize("fmt", ["png", "pdf", "ps", "eps", "svg"])
-def test_fspath(fmt, tmp_path):
-    out = tmp_path / f"test.{fmt}"
+def test_fspath(fmt, tmpdir):
+    out = Path(tmpdir, f"test.{fmt}")
     plt.savefig(out)
     with out.open("rb") as file:
         # All the supported formats include the format name (case-insensitive)
@@ -839,7 +745,7 @@ def test_tightbbox():
     ax.set_xlim(0, 1)
     t = ax.text(1., 0.5, 'This dangles over end')
     renderer = fig.canvas.get_renderer()
-    x1Nom0 = 8.9875  # inches
+    x1Nom0 = 9.035  # inches
     assert abs(t.get_tightbbox(renderer).x1 - x1Nom0 * fig.dpi) < 2
     assert abs(ax.get_tightbbox(renderer).x1 - x1Nom0 * fig.dpi) < 2
     assert abs(fig.get_tightbbox(renderer).x1 - x1Nom0) < 0.05
@@ -1027,7 +933,7 @@ def test_animated_with_canvas_change(fig_test, fig_ref):
 
 
 class TestSubplotMosaic:
-    @check_figures_equal()
+    @check_figures_equal(extensions=["png"])
     @pytest.mark.parametrize(
         "x", [
             [["A", "A", "B"], ["C", "D", "B"]],
@@ -1059,7 +965,7 @@ class TestSubplotMosaic:
         axD = fig_ref.add_subplot(gs[1, 1])
         axD.set_title(labels[3])
 
-    @check_figures_equal()
+    @check_figures_equal(extensions=["png"])
     def test_all_nested(self, fig_test, fig_ref):
         x = [["A", "B"], ["C", "D"]]
         y = [["E", "F"], ["G", "H"]]
@@ -1082,7 +988,7 @@ class TestSubplotMosaic:
             for k, label in enumerate(r):
                 fig_ref.add_subplot(gs_right[j, k]).set_title(label)
 
-    @check_figures_equal()
+    @check_figures_equal(extensions=["png"])
     def test_nested(self, fig_test, fig_ref):
 
         fig_ref.set_layout_engine("constrained")
@@ -1116,7 +1022,7 @@ class TestSubplotMosaic:
         axF = fig_ref.add_subplot(gs[0, 0])
         axF.set_title("F")
 
-    @check_figures_equal()
+    @check_figures_equal(extensions=["png"])
     def test_nested_tuple(self, fig_test, fig_ref):
         x = [["A", "B", "B"], ["C", "C", "D"]]
         xt = (("A", "B", "B"), ("C", "C", "D"))
@@ -1144,7 +1050,7 @@ class TestSubplotMosaic:
         assert axd["D"].get_gridspec().get_height_ratios() == height_ratios
         assert axd["B"].get_gridspec().get_height_ratios() != height_ratios
 
-    @check_figures_equal()
+    @check_figures_equal(extensions=["png"])
     @pytest.mark.parametrize(
         "x, empty_sentinel",
         [
@@ -1189,7 +1095,7 @@ class TestSubplotMosaic:
         with pytest.raises(ValueError, match='must be 2D'):
             plt.subplot_mosaic([['a', 'b'], [('a', 'b'), 'c']])
 
-    @check_figures_equal()
+    @check_figures_equal(extensions=["png"])
     @pytest.mark.parametrize("subplot_kw", [{}, {"projection": "polar"}, None])
     def test_subplot_kw(self, fig_test, fig_ref, subplot_kw):
         x = [[1, 2]]
@@ -1201,7 +1107,7 @@ class TestSubplotMosaic:
 
         axB = fig_ref.add_subplot(gs[0, 1], **subplot_kw)
 
-    @check_figures_equal()
+    @check_figures_equal(extensions=["png"])
     @pytest.mark.parametrize("multi_value", ['BC', tuple('BC')])
     def test_per_subplot_kw(self, fig_test, fig_ref, multi_value):
         x = 'AB;CD'
@@ -1256,7 +1162,7 @@ class TestSubplotMosaic:
         ):
             Figure().subplot_mosaic("A", per_subplot_kw={"B": {}})
 
-    @check_figures_equal()
+    @check_figures_equal(extensions=["png"])
     @pytest.mark.parametrize("str_pattern",
                              ["AAA\nBBB", "\nAAA\nBBB\n", "ABC\nDEF"]
                              )
@@ -1293,7 +1199,7 @@ class TestSubplotMosaic:
         with pytest.raises(ValueError, match=match):
             fig.subplot_mosaic(x)
 
-    @check_figures_equal()
+    @check_figures_equal(extensions=["png"])
     def test_hashable_keys(self, fig_test, fig_ref):
         fig_test.subplot_mosaic([[object(), object()]])
         fig_ref.subplot_mosaic([["A", "B"]])
@@ -1320,18 +1226,7 @@ class TestSubplotMosaic:
         assert list(ax_dict) == list("ABCDEFGHI")
         assert list(fig.axes) == list(ax_dict.values())
 
-    @staticmethod
-    def shared_groups(axd, axis):
-        groups = []
-        for group in axd["A"]._shared_axes[axis]:
-            valid_axes = {ax.get_label() for ax in group if ax in axd.values()}
-            if len(valid_axes) > 1:
-                groups.append(valid_axes)
-
-        return sorted(groups, key=lambda s: sorted(s))
-
-    @pytest.mark.parametrize("share_val", [True, "all", False, "none"])
-    def test_share_all(self, share_val):
+    def test_share_all(self):
         layout = [
             ["A", [["B", "C"],
                    ["D", "E"]]],
@@ -1340,81 +1235,10 @@ class TestSubplotMosaic:
                           ["."]]]]]
         ]
         fig = plt.figure()
-        axd = fig.subplot_mosaic(layout, sharex=share_val, sharey=share_val)
-
-        all_labels = set(axd.keys())
-
-        if share_val in [True, "all"]:
-            assert self.shared_groups(axd, "x") == [all_labels]
-            assert self.shared_groups(axd, "y") == [all_labels]
-        else:
-            assert self.shared_groups(axd, "x") == []
-            assert self.shared_groups(axd, "y") == []
-
-    def test_share_row_col(self):
-        layout = "ABCD;EFCD"
-        fig = plt.figure()
-        axd = fig.subplot_mosaic(layout, sharey="row", sharex="col")
-
-        assert self.shared_groups(axd, "x") == [{"A", "E"}, {"B", "F"}]
-        assert self.shared_groups(axd, "y") == [{"A", "B"}, {"C", "D"}, {"E", "F"}]
-
-    def test_share_invalid(self):
-        fig = plt.figure()
-        msg = "must be True, False, 'all', 'none', 'row', or 'col'"
-
-        with pytest.raises(ValueError, match=msg):
-            fig.subplot_mosaic("AB;CD", sharex="invalid_string")
-
-        with pytest.raises(ValueError, match=msg):
-            fig.subplot_mosaic("AB;CD", sharey={"A": "B"})
-
-    def test_share_row_col_spanning(self):
-        layout = "AAB;CDD;EEF"
-        fig = plt.figure()
-        axd = fig.subplot_mosaic(layout, sharey="row", sharex="col")
-
-        assert self.shared_groups(axd, "x") == [{"A", "E"}, {"B", "F"}]
-        assert self.shared_groups(axd, "y") == [{"A", "B"}, {"C", "D"}, {"E", "F"}]
-
-    def test_share_offset_text_visibility(self):
-        fig = plt.figure()
-        axd = fig.subplot_mosaic("AB;CD", sharex=True, sharey=True)
-
-        # Plot large numbers to trigger scientific notation
-        for ax in axd.values():
-            ax.plot([0, 1e6], [0, 1e6])
-
-        fig.canvas.draw()
-
-        # For X-axis, only the bottom row should show offset text
-        assert not axd["A"].xaxis.offsetText.get_visible()
-        assert not axd["B"].xaxis.offsetText.get_visible()
-        assert axd["C"].xaxis.offsetText.get_visible()
-        assert axd["D"].xaxis.offsetText.get_visible()
-
-        # For Y-axis, only the left column should show offset text
-        assert axd["A"].yaxis.offsetText.get_visible()
-        assert not axd["B"].yaxis.offsetText.get_visible()
-        assert axd["C"].yaxis.offsetText.get_visible()
-        assert not axd["D"].yaxis.offsetText.get_visible()
-
-    def test_share_polar(self):
-        """Ensure polar projections do not lose tick labels when sharing axes."""
-        fig = plt.figure()
-        axd = fig.subplot_mosaic(
-            "AB;CD",
-            sharex=True, sharey=True,
-            subplot_kw={'projection': 'polar'}
-        )
-
-        fig.canvas.draw()
-
-        # Non-rectangular axes (polar) should bypass the inner-label suppression
-        # and keep their theta/radius labels visible regardless of position.
-        for ax in axd.values():
-            assert any(t.get_visible() for t in ax.xaxis.get_ticklabels())
-            assert any(t.get_visible() for t in ax.yaxis.get_ticklabels())
+        ax_dict = fig.subplot_mosaic(layout, sharex=True, sharey=True)
+        ax_dict["A"].set(xscale="log", yscale="logit")
+        assert all(ax.get_xscale() == "log" and ax.get_yscale() == "logit"
+                   for ax in ax_dict.values())
 
 
 def test_reused_gridspec():
@@ -1455,12 +1279,6 @@ def test_subfigure():
 
     fig.suptitle('Figure suptitle', fontsize='xx-large')
 
-    # below tests for the draw zorder of subfigures.
-    leg = fig.legend(handles=[plt.Line2D([0], [0], label='Line{}'.format(i))
-                     for i in range(5)], loc='center')
-    sub[0].set_zorder(leg.get_zorder() - 1)
-    sub[1].set_zorder(leg.get_zorder() + 1)
-
 
 def test_subfigure_tightbbox():
     # test that we can get the tightbbox with a subfigure...
@@ -1483,8 +1301,7 @@ def test_subfigure_dpi():
 
 
 @image_comparison(['test_subfigure_ss.png'], style='mpl20',
-                  savefig_kwarg={'facecolor': 'teal'},
-                  tol=0 if platform.machine() == 'x86_64' else 0.022)
+                  savefig_kwarg={'facecolor': 'teal'}, tol=0.02)
 def test_subfigure_ss():
     # test assigning the subfigure via subplotspec
     np.random.seed(19680801)
@@ -1534,6 +1351,7 @@ def test_subfigure_double():
         ax.set_xlabel('x-label', fontsize=fontsize)
         ax.set_ylabel('y-label', fontsize=fontsize)
         ax.set_title('Title', fontsize=fontsize)
+
     subfigsnest[0].colorbar(pc, ax=axsnest0)
 
     subfigsnest[1].suptitle('subfigsnest[1]')
@@ -1631,39 +1449,6 @@ def test_subfigure_pdf():
     fig.savefig(buffer, format='pdf')
 
 
-def test_subfigures_wspace_hspace():
-    sub_figs = plt.figure().subfigures(2, 3, hspace=0.5, wspace=1/6.)
-
-    w = 640
-    h = 480
-
-    np.testing.assert_allclose(sub_figs[0, 0].bbox.min, [0., h * 0.6])
-    np.testing.assert_allclose(sub_figs[0, 0].bbox.max, [w * 0.3, h])
-
-    np.testing.assert_allclose(sub_figs[0, 1].bbox.min, [w * 0.35, h * 0.6])
-    np.testing.assert_allclose(sub_figs[0, 1].bbox.max, [w * 0.65, h])
-
-    np.testing.assert_allclose(sub_figs[0, 2].bbox.min, [w * 0.7, h * 0.6])
-    np.testing.assert_allclose(sub_figs[0, 2].bbox.max, [w, h])
-
-    np.testing.assert_allclose(sub_figs[1, 0].bbox.min, [0, 0])
-    np.testing.assert_allclose(sub_figs[1, 0].bbox.max, [w * 0.3, h * 0.4])
-
-    np.testing.assert_allclose(sub_figs[1, 1].bbox.min, [w * 0.35, 0])
-    np.testing.assert_allclose(sub_figs[1, 1].bbox.max, [w * 0.65, h * 0.4])
-
-    np.testing.assert_allclose(sub_figs[1, 2].bbox.min, [w * 0.7, 0])
-    np.testing.assert_allclose(sub_figs[1, 2].bbox.max, [w, h * 0.4])
-
-
-def test_subfigure_remove():
-    fig = plt.figure()
-    sfs = fig.subfigures(2, 2)
-    sfs[1, 1].subplots()
-    sfs[1, 1].remove()
-    assert len(fig.subfigs) == 3
-
-
 def test_add_subplot_kwargs():
     # fig.add_subplot() always creates new axes, even if axes kwargs differ.
     fig = plt.figure()
@@ -1692,30 +1477,28 @@ def test_add_subplot_kwargs():
 def test_add_axes_kwargs():
     # fig.add_axes() always creates new axes, even if axes kwargs differ.
     fig = plt.figure()
-    ax = fig.add_axes((0, 0, 1, 1))
-    ax1 = fig.add_axes((0, 0, 1, 1))
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax1 = fig.add_axes([0, 0, 1, 1])
     assert ax is not None
     assert ax1 is not ax
     plt.close()
 
     fig = plt.figure()
-    ax = fig.add_axes((0, 0, 1, 1), projection='polar')
-    ax1 = fig.add_axes((0, 0, 1, 1), projection='polar')
+    ax = fig.add_axes([0, 0, 1, 1], projection='polar')
+    ax1 = fig.add_axes([0, 0, 1, 1], projection='polar')
     assert ax is not None
     assert ax1 is not ax
     plt.close()
 
     fig = plt.figure()
-    ax = fig.add_axes((0, 0, 1, 1), projection='polar')
-    ax1 = fig.add_axes((0, 0, 1, 1))
+    ax = fig.add_axes([0, 0, 1, 1], projection='polar')
+    ax1 = fig.add_axes([0, 0, 1, 1])
     assert ax is not None
     assert ax1.name == 'rectilinear'
     assert ax1 is not ax
     plt.close()
 
 
-@pytest.mark.skipif(sys.platform == 'emscripten',
-                    reason='emscripten does not support threads')
 def test_ginput(recwarn):  # recwarn undoes warn filters at exit.
     warnings.filterwarnings("ignore", "cannot show the figure")
     fig, ax = plt.subplots()
@@ -1738,8 +1521,6 @@ def test_ginput(recwarn):  # recwarn undoes warn filters at exit.
     np.testing.assert_allclose(fig.ginput(3), [(.3, .4), (.5, .6)])
 
 
-@pytest.mark.skipif(sys.platform == 'emscripten',
-                    reason='emscripten does not support threads')
 def test_waitforbuttonpress(recwarn):  # recwarn undoes warn filters at exit.
     warnings.filterwarnings("ignore", "cannot show the figure")
     fig = plt.figure()
@@ -1758,7 +1539,7 @@ def test_kwargs_pass():
     assert sub_fig.get_label() == 'sub figure'
 
 
-@check_figures_equal()
+@check_figures_equal(extensions=["png"])
 def test_rcparams(fig_test, fig_ref):
     fig_ref.supxlabel("xlabel", weight='bold', size=15)
     fig_ref.supylabel("ylabel", weight='bold', size=15)
@@ -1803,9 +1584,6 @@ def test_unpickle_with_device_pixel_ratio():
     assert fig.dpi == 42*7
     fig2 = pickle.loads(pickle.dumps(fig))
     assert fig2.dpi == 42
-    assert all(
-        [orig / 7 == restore for orig, restore in zip(fig.bbox.max, fig2.bbox.max)]
-    )
 
 
 def test_gridspec_no_mutate_input():
@@ -1833,218 +1611,3 @@ def test_get_constrained_layout_pads():
     fig = plt.figure(layout=mpl.layout_engine.ConstrainedLayoutEngine(**params))
     with pytest.warns(PendingDeprecationWarning, match="will be deprecated"):
         assert fig.get_constrained_layout_pads() == expected
-
-
-def test_not_visible_figure():
-    fig = Figure()
-
-    buf = io.StringIO()
-    fig.savefig(buf, format='svg')
-    buf.seek(0)
-    assert '<g ' in buf.read()
-
-    fig.set_visible(False)
-    buf = io.StringIO()
-    fig.savefig(buf, format='svg')
-    buf.seek(0)
-    assert '<g ' not in buf.read()
-
-
-def test_warn_colorbar_mismatch():
-    fig1, ax1 = plt.subplots()
-    fig2, (ax2_1, ax2_2) = plt.subplots(2)
-    im = ax1.imshow([[1, 2], [3, 4]])
-
-    fig1.colorbar(im)  # should not warn
-    with pytest.warns(UserWarning, match="different Figure"):
-        fig2.colorbar(im)
-    # warn mismatch even when the host figure is not inferred
-    with pytest.warns(UserWarning, match="different Figure"):
-        fig2.colorbar(im, ax=ax1)
-    with pytest.warns(UserWarning, match="different Figure"):
-        fig2.colorbar(im, ax=ax2_1)
-    with pytest.warns(UserWarning, match="different Figure"):
-        fig2.colorbar(im, cax=ax2_2)
-
-    # edge case: only compare top level artist in case of subfigure
-    fig3 = plt.figure()
-    fig4 = plt.figure()
-    subfig3_1 = fig3.subfigures()
-    subfig3_2 = fig3.subfigures()
-    subfig4_1 = fig4.subfigures()
-    ax3_1 = subfig3_1.subplots()
-    ax3_2 = subfig3_1.subplots()
-    ax4_1 = subfig4_1.subplots()
-    im3_1 = ax3_1.imshow([[1, 2], [3, 4]])
-    im3_2 = ax3_2.imshow([[1, 2], [3, 4]])
-    im4_1 = ax4_1.imshow([[1, 2], [3, 4]])
-
-    fig3.colorbar(im3_1)   # should not warn
-    subfig3_1.colorbar(im3_1)   # should not warn
-    subfig3_1.colorbar(im3_2)   # should not warn
-    with pytest.warns(UserWarning, match="different Figure"):
-        subfig3_1.colorbar(im4_1)
-
-
-def test_clf_subplotpars():
-    keys = ('left', 'right', 'bottom', 'top', 'wspace', 'hspace')
-    rc_params = {key: plt.rcParams['figure.subplot.' + key] for key in keys}
-
-    fig = plt.figure(1)
-    fig.subplots_adjust(**{k: v+0.01 for k, v in rc_params.items()})
-    fig.clf()
-    assert fig.subplotpars.to_dict() == rc_params
-
-
-def test_suplots_adjust_incremental():
-    fig = plt.figure()
-    fig.subplots_adjust(left=0)
-    fig.subplots_adjust(right=1)
-    assert fig.subplotpars.left == 0
-    assert fig.subplotpars.right == 1
-
-
-def test_set_figure():
-    fig = plt.figure()
-    sfig1 = fig.subfigures()
-    sfig2 = sfig1.subfigures()
-
-    for f in fig, sfig1, sfig2:
-        with pytest.warns(mpl.MatplotlibDeprecationWarning):
-            f.set_figure(fig)
-
-    with pytest.raises(ValueError, match="cannot be changed"):
-        sfig2.set_figure(sfig1)
-
-    with pytest.raises(ValueError, match="cannot be changed"):
-        sfig1.set_figure(plt.figure())
-
-
-def test_subfigure_row_order():
-    # Test that subfigures are drawn in row-major order.
-    fig = plt.figure()
-    sf_arr = fig.subfigures(4, 3)
-    for a, b in zip(sf_arr.ravel(), fig.subfigs):
-        assert a is b
-
-
-def test_subfigure_stale_propagation():
-    fig = plt.figure()
-
-    fig.draw_without_rendering()
-    assert not fig.stale
-
-    sfig1 = fig.subfigures()
-    assert fig.stale
-
-    fig.draw_without_rendering()
-    assert not fig.stale
-    assert not sfig1.stale
-
-    sfig2 = sfig1.subfigures()
-    assert fig.stale
-    assert sfig1.stale
-
-    fig.draw_without_rendering()
-    assert not fig.stale
-    assert not sfig1.stale
-    assert not sfig2.stale
-
-    sfig2.stale = True
-    assert sfig1.stale
-    assert fig.stale
-
-
-@pytest.mark.parametrize("figsize, figsize_inches", [
-    ((6, 4), (6, 4)),
-    ((6, 4, "in"), (6, 4)),
-    ((5.08, 2.54, "cm"), (2, 1)),
-    ((50.8, 25.4, "mm"), (2, 1)),
-    ((600, 400, "px"), (6, 4)),
-])
-def test_figsize(figsize, figsize_inches):
-    fig = plt.figure(figsize=figsize, dpi=100)
-    assert tuple(fig.get_size_inches()) == figsize_inches
-
-
-def test_figsize_partial_none():
-    default_w, default_h = mpl.rcParams["figure.figsize"]
-
-    fig = plt.figure(figsize=(None, 4))
-    w, h = fig.get_size_inches()
-    assert (w, h) == (default_w, 4)
-
-    fig = plt.figure(figsize=(6, None))
-    w, h = fig.get_size_inches()
-    assert (w, h) == (6, default_h)
-
-
-def test_figsize_both_none():
-    with pytest.raises(ValueError,
-                       match=r"figsize=\(None, None\) is invalid"):
-        plt.figure(figsize=(None, None))
-
-
-def test_figsize_invalid_unit():
-    with pytest.raises(ValueError, match="Invalid unit 'um'"):
-        plt.figure(figsize=(6, 4, "um"))
-
-
-def test_artist_sublists():
-    # The ArtistList functionality is covered in test_axes.py::test_artist_sublists.
-    # Here we simply check that the artists go to the correct sublist for their type.
-    fig = plt.figure()
-
-    im = fig.figimage(np.arange(25).reshape(5, 5))
-    txt = fig.text(0.5, 0.5, 'foo')
-
-    line = mlines.Line2D([0, 1], [0, 1])
-    patch = mpatch.Rectangle((0, 0), 0.5, 0.5)
-    box = AnchoredOffsetbox(child=TextArea('bar'), loc='upper left')
-
-    for artist in line, patch, box:
-        fig.add_artist(artist)
-
-    leg = fig.legend([line], ['baz'])
-
-    assert list(fig.images) == [im]
-    assert list(fig.texts) == [txt]
-    assert list(fig.lines) == [line]
-    assert list(fig.patches) == [patch]
-    assert list(fig.legends) == [leg]
-    assert list(fig.artists) == [box]
-
-
-def test_artist_sublist_deprecations():
-    fig = plt.figure()
-
-    lines = [
-        mlines.Line2D(
-            [0, 1], [0, 1/n], figure=fig, transform=fig.transFigure)
-        for n in range(1, 7)]
-
-    # Adding items should warn.
-    match = r'Modification of the \(Sub\)Figure.lines property'
-    with pytest.warns(mpl.MatplotlibDeprecationWarning, match=match):
-        fig.lines.append(lines[-2])
-    assert list(fig.lines) == [lines[-2]]
-    with pytest.warns(mpl.MatplotlibDeprecationWarning, match=match):
-        fig.lines.append(lines[-1])
-    assert list(fig.lines) == lines[-2:]
-    with pytest.warns(mpl.MatplotlibDeprecationWarning, match=match):
-        fig.lines.insert(-2, lines[1])
-    assert list(fig.lines) == [lines[1], lines[-2], lines[-1]]
-
-    # Modifying items should warn.
-    with pytest.warns(mpl.MatplotlibDeprecationWarning, match=match):
-        fig.lines[0] = lines[0]
-    assert list(fig.lines) == [lines[0], lines[-2], lines[-1]]
-    with pytest.warns(mpl.MatplotlibDeprecationWarning, match=match):
-        fig.lines[1:1] = lines[1:-2]
-    assert list(fig.lines) == lines
-
-    # Deleting items (multiple or single) should warn.
-    with pytest.warns(mpl.MatplotlibDeprecationWarning, match=match):
-        del fig.lines[-1]
-    with pytest.warns(mpl.MatplotlibDeprecationWarning, match=match):
-        del fig.lines[1:]

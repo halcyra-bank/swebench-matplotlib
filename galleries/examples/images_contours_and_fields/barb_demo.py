@@ -1,6 +1,6 @@
 """
 ==========
-Wind barbs
+Wind Barbs
 ==========
 
 Demonstration of wind barb plots.

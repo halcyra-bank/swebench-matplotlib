@@ -48,8 +48,7 @@ Spectral functions
 """
 
 import functools
-from numbers import Integral, Number
-import sys
+from numbers import Number
 
 import numpy as np
 
@@ -211,15 +210,6 @@ def detrend_linear(y):
     return y - (b*x + a)
 
 
-def _stride_windows(x, n, noverlap=0):
-    _api.check_isinstance(Integral, n=n, noverlap=noverlap)
-    x = np.asarray(x)
-    step = n - noverlap
-    shape = (n, (x.shape[-1]-noverlap)//step)
-    strides = (x.strides[0], step*x.strides[0])
-    return np.lib.stride_tricks.as_strided(x, shape=shape, strides=strides)
-
-
 def _spectral_helper(x, y=None, NFFT=None, Fs=None, detrend_func=None,
                      window=None, noverlap=None, pad_to=None,
                      sides=None, scale_by_freq=None, mode=None):
@@ -249,7 +239,7 @@ def _spectral_helper(x, y=None, NFFT=None, Fs=None, detrend_func=None,
     if NFFT is None:
         NFFT = 256
 
-    if not (0 <= noverlap < NFFT):
+    if noverlap >= NFFT:
         raise ValueError('noverlap must be less than NFFT')
 
     if mode is None or mode == 'default':
@@ -314,12 +304,8 @@ def _spectral_helper(x, y=None, NFFT=None, Fs=None, detrend_func=None,
         raise ValueError(
             "The window length must match the data's first dimension")
 
-    if sys.maxsize > 2**32:
-        result = np.lib.stride_tricks.sliding_window_view(
-            x, NFFT, axis=0)[::NFFT - noverlap].T
-    else:
-        # The NumPy version on 32-bit will OOM, so use old implementation.
-        result = _stride_windows(x, NFFT, noverlap=noverlap)
+    result = np.lib.stride_tricks.sliding_window_view(
+        x, NFFT, axis=0)[::NFFT - noverlap].T
     result = detrend(result, detrend_func, axis=0)
     result = result * window.reshape((-1, 1))
     result = np.fft.fft(result, n=pad_to, axis=0)[:numFreqs, :]
@@ -327,12 +313,8 @@ def _spectral_helper(x, y=None, NFFT=None, Fs=None, detrend_func=None,
 
     if not same_data:
         # if same_data is False, mode must be 'psd'
-        if sys.maxsize > 2**32:
-            resultY = np.lib.stride_tricks.sliding_window_view(
-                y, NFFT, axis=0)[::NFFT - noverlap].T
-        else:
-            # The NumPy version on 32-bit will OOM, so use old implementation.
-            resultY = _stride_windows(y, NFFT, noverlap=noverlap)
+        resultY = np.lib.stride_tricks.sliding_window_view(
+            y, NFFT, axis=0)[::NFFT - noverlap].T
         resultY = detrend(resultY, detrend_func, axis=0)
         resultY = resultY * window.reshape((-1, 1))
         resultY = np.fft.fft(resultY, n=pad_to, axis=0)[:numFreqs, :]
@@ -353,7 +335,7 @@ def _spectral_helper(x, y=None, NFFT=None, Fs=None, detrend_func=None,
         # the sampling frequency, if desired. Scale everything, except the DC
         # component and the NFFT/2 component:
 
-        # if we have an even number of frequencies, don't scale NFFT/2
+        # if we have a even number of frequencies, don't scale NFFT/2
         if not NFFT % 2:
             slc = slice(1, -1, None)
         # if we have an odd number, just don't scale DC
@@ -362,9 +344,9 @@ def _spectral_helper(x, y=None, NFFT=None, Fs=None, detrend_func=None,
 
         result[slc] *= scaling_factor
 
-        # Divide by the sampling frequency so that density function
-        # has units of V**2/Hz, if x is measured in units of V and the sampling
-        # frequency is measured in Hz.
+        # MATLAB divides by the sampling frequency so that density function
+        # has units of dB/Hz and can be integrated by the plotted frequency
+        # values. Perform the same scaling here.
         if scale_by_freq:
             result /= Fs
             # Scale the spectrum by the norm of the window to compensate for
@@ -418,7 +400,7 @@ def _single_spectrum_helper(
 
 
 # Split out these keyword docs so that they can be used elsewhere
-_docstring.interpd.register(
+_docstring.interpd.update(
     Spectral="""\
 Fs : float, default: 2
     The sampling frequency (samples per time unit).  It is used to calculate
@@ -470,13 +452,13 @@ detrend : {'none', 'mean', 'linear'} or callable, default: 'none'
     `.detrend_mean`. 'linear' calls `.detrend_linear`.
 
 scale_by_freq : bool, default: True
-    Whether the resulting density values should be divided by the sampling
-    frequency, which gives density in units of 1/Hz, if the sampling rate
-    is measured in Hz.  This allows for integration over the returned
-    frequency values.  The default is True for MATLAB compatibility.""")
+    Whether the resulting density values should be scaled by the scaling
+    frequency, which gives density in units of 1/Hz.  This allows for
+    integration over the returned frequency values.  The default is True for
+    MATLAB compatibility.""")
 
 
-@_docstring.interpd
+@_docstring.dedent_interpd
 def psd(x, NFFT=None, Fs=None, detrend=None, window=None,
         noverlap=None, pad_to=None, sides=None, scale_by_freq=None):
     r"""
@@ -532,7 +514,7 @@ def psd(x, NFFT=None, Fs=None, detrend=None, window=None,
     return Pxx.real, freqs
 
 
-@_docstring.interpd
+@_docstring.dedent_interpd
 def csd(x, y, NFFT=None, Fs=None, detrend=None, window=None,
         noverlap=None, pad_to=None, sides=None, scale_by_freq=None):
     """
@@ -652,7 +634,7 @@ phase_spectrum.__doc__ = _single_spectrum_docs.format(
     **_docstring.interpd.params)
 
 
-@_docstring.interpd
+@_docstring.dedent_interpd
 def specgram(x, NFFT=None, Fs=None, detrend=None, window=None,
              noverlap=None, pad_to=None, sides=None, scale_by_freq=None,
              mode=None):
@@ -735,7 +717,7 @@ def specgram(x, NFFT=None, Fs=None, detrend=None, window=None,
     return spec, freqs, t
 
 
-@_docstring.interpd
+@_docstring.dedent_interpd
 def cohere(x, y, NFFT=256, Fs=2, detrend=detrend_none, window=window_hanning,
            noverlap=0, pad_to=None, sides='default', scale_by_freq=None):
     r"""
@@ -794,11 +776,12 @@ class GaussianKDE:
     dataset : array-like
         Datapoints to estimate from. In case of univariate data this is a 1-D
         array, otherwise a 2D array with shape (# of dims, # of data).
-    bw_method : {'scott', 'silverman'} or float or callable, optional
-        The method used to calculate the estimator bandwidth.  If a
-        float, this will be used directly as `!kde.factor`.  If a
+    bw_method : str, scalar or callable, optional
+        The method used to calculate the estimator bandwidth.  This can be
+        'scott', 'silverman', a scalar constant or a callable.  If a
+        scalar, this will be used directly as `kde.factor`.  If a
         callable, it should take a `GaussianKDE` instance as only
-        parameter and return a float. If None (default), 'scott' is used.
+        parameter and return a scalar. If None (default), 'scott' is used.
 
     Attributes
     ----------
@@ -809,11 +792,11 @@ class GaussianKDE:
     num_dp : int
         Number of datapoints.
     factor : float
-        The bandwidth factor, obtained from `~GaussianKDE.covariance_factor`, with which
+        The bandwidth factor, obtained from `kde.covariance_factor`, with which
         the covariance matrix is multiplied.
     covariance : ndarray
         The covariance matrix of *dataset*, scaled by the calculated bandwidth
-        (`!kde.factor`).
+        (`kde.factor`).
     inv_cov : ndarray
         The inverse of *covariance*.
 

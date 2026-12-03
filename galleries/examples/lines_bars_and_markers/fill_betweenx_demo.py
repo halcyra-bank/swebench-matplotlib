@@ -1,7 +1,7 @@
 """
-========================================
-Fill the area between two vertical lines
-========================================
+==================
+Fill Betweenx Demo
+==================
 
 Using `~.Axes.fill_betweenx` to color along the horizontal direction between
 two curves.
@@ -52,9 +52,3 @@ ax1.set_title('regions with x2 > 1 are masked')
 # would be to interpolate all arrays to a very fine grid before plotting.
 
 plt.show()
-
-# %%
-# .. tags::
-#
-#    plot-type: fill_between
-#    level: beginner

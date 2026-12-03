@@ -1,6 +1,6 @@
 """
 ===================
-Contour corner mask
+Contour Corner Mask
 ===================
 
 Illustrate the difference between ``corner_mask=False`` and

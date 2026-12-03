@@ -1,4 +1,3 @@
-.. _document_style:
 
 =========================
 Documentation style guide
@@ -156,86 +155,20 @@ reliability and consistency in documentation. They are not interchangeable.
   |                  |                          |   rotational |              |
   |                  |                          |   motion."   |              |
   +------------------+--------------------------+--------------+--------------+
-  | Axes interface   | Usage pattern in which   | - Axes       | - explicit   |
-  |                  | one calls methods on     |   interface  |   interface  |
-  |                  | Axes and Figure (and     | - call       | - object     |
-  |                  | sometimes other Artist)  |   methods on |   oriented   |
-  |                  | objects to configure the |   the Axes / | - OO-style   |
-  |                  | plot.                    |   Figure     | - OOP        |
-  |                  |                          |   object     |              |
+  | Explicit,        | Explicit approach of     | - Explicit   | - object     |
+  | Object Oriented  | programming in           | - explicit   |   oriented   |
+  | Programming (OOP)| Matplotlib.              | - OOP        | - OO-style   |
   +------------------+--------------------------+--------------+--------------+
-  | pyplot interface | Usage pattern in which   | - ``pyplot`` | - implicit   |
-  |                  | one only calls `.pyplot` |   interface  |   interface  |
-  |                  | functions to configure   | - call       | - MATLAB like|
-  |                  | the plot.                |   ``pyplot`` | - Pyplot     |
-  |                  |                          |   functions  |              |
+  | Implicit,        | Implicit approach of     | - Implicit   | - MATLAB like|
+  | ``pyplot``       | programming in Matplotlib| - implicit   | - Pyplot     |
+  |                  | with ``pyplot`` module.  | - ``pyplot`` | - pyplot     |
+  |                  |                          |              |   interface  |
   +------------------+--------------------------+--------------+--------------+
 
 .. |Figure| replace:: :class:`~matplotlib.figure.Figure`
 .. |Axes| replace:: :class:`~matplotlib.axes.Axes`
 .. |Artist| replace:: :class:`~matplotlib.artist.Artist`
 .. |Axis| replace:: :class:`~matplotlib.axis.Axis`
-
-
-Headings
---------
-We aim to follow the recommendations from the
-`Python documentation <https://devguide.python.org/documenting/#sections>`_
-and the `Sphinx reStructuredText documentation <https://www.sphinx-doc.org/en/master/usage/restructuredtext/basics.html#sections>`_
-for section markup characters, i.e.:
-
-- ``#`` with overline, for parts. This is reserved for the main title in
-  ``index.rst``. All other pages should start with "chapter" or lower.
-- ``*`` with overline, for chapters
-- ``=``, for sections
-- ``-``, for subsections
-- ``^``, for subsubsections
-- ``"``, for paragraphs
-
-This may not yet be applied consistently in existing docs.
-
-Use `sentence case <https://apastyle.apa.org/style-grammar-guidelines/capitalization/sentence-case>`__
-``Upper lower`` for section titles.
-
-.. table::
-   :width: 100%
-   :widths: 50, 50
-
-   +------------------------------------+------------------------------------+
-   | Correct                            | Incorrect                          |
-   +====================================+====================================+
-   | Quick start guide                  | Quick Start Guide                  |
-   +------------------------------------+------------------------------------+
-
-Noun phrases and verb phrases are both acceptable for headings. Noun phrases
-are preferred for higher-level headings and descriptive sections as they
-simply state the content.
-
-.. table::
-   :width: 100%
-   :widths: 50, 50
-
-   +------------------------------------+------------------------------------+
-   | Correct                            | Incorrect                          |
-   +====================================+====================================+
-   | Bug triage and issue curation      | Triage bugs and curate issues      |
-   +------------------------------------+------------------------------------+
-
-Verb phrases are preferred for instructive and action-oriented sections; in
-particular when they cover steps in a process, such as the subsections in
-:ref:`installing_for_devs`.
-
-Use the second-person imperative form of the verb rather than the gerund form.
-
-.. table::
-   :width: 100%
-   :widths: 50, 50
-
-   +------------------------------------+------------------------------------+
-   | Correct                            | Incorrect                          |
-   +====================================+====================================+
-   | Fork the Matplotlib repository     | Forking the Matplotlib repository  |
-   +------------------------------------+------------------------------------+
 
 
 Grammar
@@ -333,12 +266,17 @@ subordinating conjunctive phrases.
 Formatting
 ==========
 
-It is useful to strive for consistency in the Matplotlib documentation. The
-following guidelines specify how to incorporate code and use appropriate
+The following guidelines specify how to incorporate code and use appropriate
 formatting for Matplotlib documentation.
 
-Code examples
--------------
+Code
+----
+
+Matplotlib is a Python library and follows the same standards for
+documentation.
+
+Comments
+^^^^^^^^
 Examples of Python code have comments before or on the same line.
 
 .. table::
@@ -359,7 +297,7 @@ Examples of Python code have comments before or on the same line.
    +---------------------------------------+---------------------------------+
 
 Outputs
--------
+^^^^^^^
 When generating visuals with Matplotlib using ``.py`` files in examples,
 display the visual with `matplotlib.pyplot.show` to display the visual.
 Keep the documentation clear of Python output lines.
@@ -382,20 +320,6 @@ Keep the documentation clear of Python output lines.
    |    ax.plot([1, 2, 3], [1, 2, 3])   |    ax.plot([1, 2, 3], [1, 2, 3])   |
    |    fig.show()                      |                                    |
    +------------------------------------+------------------------------------+
-
-Mathematical expressions
-------------------------
-Use Sphinx's built in math support:
-
-- **Inline math:** Use the ``:math:``
-  `role <https://www.sphinx-doc.org/en/master/usage/restructuredtext/roles.html#math>`__
-- **Math blocks:** Use the ``.. math::``
-  `directive <https://www.sphinx-doc.org/en/master/usage/restructuredtext/directives.html#math>`__
-
-In rare cases we want the rendering of the mathematical text in the
-documentation html to exactly match with the rendering of the mathematical
-expression in the Matplotlib figure. In these cases, you can use the
-`matplotlib.sphinxext.mathmpl` Sphinx extension. Usage is described in :doc:`../users/explain/text/mathtext`.
 
 reStructuredText
 ----------------
@@ -438,22 +362,41 @@ exclusively for performing actions in a determined order.
 
 Tables
 ^^^^^^
-Given the size of the table and length of each entry, use:
+Use ASCII tables with reStructuredText standards in organizing content.
+Markdown tables and the csv-table directive are not accepted.
 
-+-------------+-------------------------------+--------------------+
-|             | small table                   | large table        |
-+-------------+-------------------------------+--------------------+
-| short entry | `simple or grid table`_       | `grid table`_      |
-+-------------+-------------------------------+--------------------+
-| long entry  | `list table`_                 | `csv table`_       |
-+-------------+-------------------------------+--------------------+
+.. table::
+   :width: 100%
+   :widths: 50, 50
 
-For more information, see `rst tables <https://www.sphinx-doc.org/en/master/usage/restructuredtext/directives.html#tables>`_.
-
-.. _`simple or grid table`: https://www.sphinx-doc.org/en/master/usage/restructuredtext/basics.html#tables
-.. _`grid table`: https://docutils.sourceforge.io/docs/ref/rst/restructuredtext.html#grid-tables
-.. _`list table`: https://docutils.sourceforge.io/docs/ref/rst/directives.html#list-table
-.. _`csv table`: https://docutils.sourceforge.io/docs/ref/rst/directives.html#csv-table-1
+   +--------------------------------+----------------------------------------+
+   | Correct                        | Incorrect                              |
+   +================================+========================================+
+   | +----------+----------+        | ::                                     |
+   | | Correct  | Incorrect|        |                                        |
+   | +==========+==========+        |     | Correct | Incorrect |            |
+   | | OK       | Not OK   |        |     | ------- | --------- |            |
+   | +----------+----------+        |     | OK      | Not OK    |            |
+   |                                |                                        |
+   +--------------------------------+----------------------------------------+
+   | ::                             | ::                                     |
+   |                                |                                        |
+   |     +----------+----------+    |     .. csv-table::                     |
+   |     | Correct  | Incorrect|    |        :header: "correct", "incorrect" |
+   |     +==========+==========+    |        :widths: 10, 10                 |
+   |     | OK       | Not OK   |    |                                        |
+   |     +----------+----------+    |        "OK   ", "Not OK"               |
+   |                                |                                        |
+   +--------------------------------+                                        |
+   | ::                             |                                        |
+   |                                |                                        |
+   |     ===========  ===========   |                                        |
+   |       Correct     Incorrect    |                                        |
+   |     ===========  ===========   |                                        |
+   |     OK           Not OK        |                                        |
+   |     ===========  ===========   |                                        |
+   |                                |                                        |
+   +--------------------------------+----------------------------------------+
 
 
 Additional resources

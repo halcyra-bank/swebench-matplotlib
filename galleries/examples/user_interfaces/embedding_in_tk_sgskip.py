@@ -1,10 +1,9 @@
 """
-===========
-Embed in Tk
-===========
+===============
+Embedding in Tk
+===============
 
 """
-# sphinx_gallery_thumbnail_path = '_static/embedding_in_tk.png'
 
 import tkinter
 
@@ -12,11 +11,12 @@ import numpy as np
 
 # Implement the default Matplotlib key bindings.
 from matplotlib.backend_bases import key_press_handler
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+from matplotlib.backends.backend_tkagg import (FigureCanvasTkAgg,
+                                               NavigationToolbar2Tk)
 from matplotlib.figure import Figure
 
 root = tkinter.Tk()
-root.wm_title("Embedded in Tk")
+root.wm_title("Embedding in Tk")
 
 fig = Figure(figsize=(5, 4), dpi=100)
 t = np.arange(0, 3, .01)
