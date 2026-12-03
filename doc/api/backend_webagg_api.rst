@@ -1,6 +1,5 @@
-**************************************
-``matplotlib.backends.backend_webagg``
-**************************************
+:mod:`.backend_webagg`
+======================
 
 .. automodule:: matplotlib.backends.backend_webagg
    :members:

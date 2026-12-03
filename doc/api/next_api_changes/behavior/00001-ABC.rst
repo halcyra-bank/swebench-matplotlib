@@ -1,4 +1,4 @@
-Behavior change template
+Behavior Change template
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 Enter description here....

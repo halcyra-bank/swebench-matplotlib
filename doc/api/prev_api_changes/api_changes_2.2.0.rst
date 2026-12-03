@@ -9,7 +9,7 @@ New dependency
 
 `kiwisolver <https://github.com/nucleic/kiwi>`__ is now a required
 dependency to support the new constrained_layout,  see
-:ref:`constrainedlayout_guide` for
+:doc:`/tutorials/intermediate/constrainedlayout_guide` for
 more details.
 
 
@@ -61,7 +61,7 @@ the future, only broadcasting (1 column to *n* columns) will be performed.
 rcparams
 ~~~~~~~~
 
-The ``backend.qt4`` and ``backend.qt5`` rcParams were deprecated
+The :rc:`backend.qt4` and :rc:`backend.qt5` rcParams were deprecated
 in version 2.2.  In order to force the use of a specific Qt binding,
 either import that binding first, or set the ``QT_API`` environment
 variable.
@@ -169,7 +169,7 @@ instead of `RuntimeError` when sizes of input lists don't match
 `matplotlib.figure.Figure.set_figwidth` and
 `matplotlib.figure.Figure.set_figheight` had the keyword argument
 ``forward=False`` by default, but `.figure.Figure.set_size_inches` now defaults
-to ``forward=True``.  This makes these functions consistent.
+to ``forward=True``.  This makes these functions conistent.
 
 
 Do not truncate svg sizes to nearest point

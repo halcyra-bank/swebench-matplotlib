@@ -14,58 +14,27 @@
    :no-members:
    :no-inherited-members:
 
-Color norms
------------
+Classes
+-------
 
 .. autosummary::
    :toctree: _as_gen/
    :template: autosummary.rst
 
-   Norm
-   Normalize
-   NoNorm
    AsinhNorm
    BoundaryNorm
+   Colormap
    CenteredNorm
-   FuncNorm
+   LightSource
+   LinearSegmentedColormap
+   ListedColormap
    LogNorm
+   NoNorm
+   Normalize
    PowerNorm
    SymLogNorm
    TwoSlopeNorm
-   MultiNorm
-
-Univariate Colormaps
---------------------
-
-.. autosummary::
-   :toctree: _as_gen/
-   :template: autosummary.rst
-
-   Colormap
-   LinearSegmentedColormap
-   ListedColormap
-
-Multivariate Colormaps
-----------------------
-
-.. autosummary::
-   :toctree: _as_gen/
-   :template: autosummary.rst
-
-   BivarColormap
-   SegmentedBivarColormap
-   BivarColormapFromImage
-   MultivarColormap
-
-Other classes
--------------
-
-.. autosummary::
-   :toctree: _as_gen/
-   :template: autosummary.rst
-
-   ColorSequenceRegistry
-   LightSource
+   FuncNorm
 
 Functions
 ---------
@@ -85,17 +54,3 @@ Functions
    same_color
    get_named_colors_mapping
    make_norm_from_scale
-
-Exported colors
----------------
-
-The data used to populate the :doc:`/gallery/color/named_colors` are exposed
-as dictionaries that map color names to hex strings.
-
-.. py:data:: BASE_COLORS
-
-.. py:data:: TABLEAU_COLORS
-
-.. py:data:: CSS4_COLORS
-
-.. py:data:: XKCD_COLORS

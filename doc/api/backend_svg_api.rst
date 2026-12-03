@@ -1,6 +1,5 @@
-***********************************
-``matplotlib.backends.backend_svg``
-***********************************
+:mod:`.backend_svg`
+===================
 
 .. automodule:: matplotlib.backends.backend_svg
    :members:

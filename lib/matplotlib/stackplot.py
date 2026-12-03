@@ -6,10 +6,9 @@ https://stackoverflow.com/q/2225995/
 (https://stackoverflow.com/users/66549/doug)
 """
 
-
 import numpy as np
 
-from matplotlib import cbook, collections, _api, _style_helpers
+from matplotlib import _api
 
 __all__ = ['stackplot']
 
@@ -18,18 +17,18 @@ def stackplot(axes, x, *args,
               labels=(), colors=None, baseline='zero',
               **kwargs):
     """
-    Draw a stacked area plot or a streamgraph.
+    Draw a stacked area plot.
 
     Parameters
     ----------
     x : (N,) array-like
 
     y : (M, N) array-like
-        The data can be either stacked or unstacked. Each of the following
+        The data is assumed to be unstacked. Each of the following
         calls is legal::
 
-            stackplot(x, y)  # where y has shape (M, N) e.g. y = [y1, y2, y3, y4]
-            stackplot(x, y1, y2, y3, y4)  # where y1, y2, y3, y4 have length N
+            stackplot(x, y)           # where y has shape (M, N)
+            stackplot(x, y1, y2, y3)  # where y1, y2, y3, y4 have length N
 
     baseline : {'zero', 'sym', 'wiggle', 'weighted_wiggle'}
         Method used to calculate the baseline:
@@ -46,7 +45,7 @@ def stackplot(axes, x, *args,
         A sequence of labels to assign to each data series. If unspecified,
         then no labels will be applied to artists.
 
-    colors : list of :mpltype:`color`, optional
+    colors : list of color, optional
         A sequence of colors to be cycled through and used to color the stacked
         areas. The sequence need not be exactly the same length as the number
         of provided *y*, in which case the colors will repeat from the
@@ -58,22 +57,7 @@ def stackplot(axes, x, *args,
         DATA_PARAMETER_PLACEHOLDER
 
     **kwargs
-        All other keyword arguments are passed to `.Axes.fill_between`.  The
-            following parameters additionally accept a sequence of values
-            corresponding to the *y* datasets:
-
-            - *hatch*
-            - *edgecolor*
-            - *facecolor*
-            - *linewidth*
-            - *linestyle*
-
-            .. versionadded:: 3.9
-               Allowing a sequence of strings for *hatch*.
-
-            .. versionadded:: 3.11
-               Allowing sequences of values in above listed `.Axes.fill_between`
-               parameters.
+        All other keyword arguments are passed to `.Axes.fill_between`.
 
     Returns
     -------
@@ -82,16 +66,11 @@ def stackplot(axes, x, *args,
         stacked area plot.
     """
 
-    y = np.vstack(args)
+    y = np.row_stack(args)
 
     labels = iter(labels)
-    if colors is None:
-        colors = [axes._get_lines.get_next_color() for _ in y]
-
-    kwargs = cbook.normalize_kwargs(kwargs, collections.PolyCollection)
-    kwargs.setdefault('facecolor', colors)
-
-    kwargs, style_gen = _style_helpers.style_generator(kwargs)
+    if colors is not None:
+        axes.set_prop_cycle(color=colors)
 
     # Assume data passed has not been 'stacked', so stack it here.
     # We'll need a float buffer for the upcoming calculations.
@@ -129,15 +108,17 @@ def stackplot(axes, x, *args,
         stack += first_line
 
     # Color between x = 0 and the first array.
+    color = axes._get_lines.get_next_color()
     coll = axes.fill_between(x, first_line, stack[0, :],
-                             label=next(labels, None),
-                             **next(style_gen), **kwargs)
+                             facecolor=color, label=next(labels, None),
+                             **kwargs)
     coll.sticky_edges.y[:] = [0]
     r = [coll]
 
     # Color between array i-1 and array i
     for i in range(len(y) - 1):
+        color = axes._get_lines.get_next_color()
         r.append(axes.fill_between(x, stack[i, :], stack[i + 1, :],
-                                   label=next(labels, None),
-                                   **next(style_gen), **kwargs))
+                                   facecolor=color, label=next(labels, None),
+                                   **kwargs))
     return r

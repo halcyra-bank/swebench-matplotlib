@@ -1,6 +1,6 @@
-****************************
-``matplotlib.backend_bases``
-****************************
+
+:mod:`matplotlib.backend_bases`
+================================
 
 .. automodule:: matplotlib.backend_bases
    :members:

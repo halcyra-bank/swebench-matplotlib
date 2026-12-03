@@ -5,7 +5,7 @@ Helper module for the *bbox_inches* parameter in `.Figure.savefig`.
 from matplotlib.transforms import Bbox, TransformedBbox, Affine2D
 
 
-def adjust_bbox(fig, bbox_inches, renderer, fixed_dpi=None):
+def adjust_bbox(fig, bbox_inches, fixed_dpi=None):
     """
     Temporarily adjust the figure so that only the specified area
     (bbox_inches) is saved.
@@ -17,16 +17,15 @@ def adjust_bbox(fig, bbox_inches, renderer, fixed_dpi=None):
     """
     origBbox = fig.bbox
     origBboxInches = fig.bbox_inches
+    orig_layout = fig.get_layout_engine()
+    fig.set_layout_engine(None)
     _boxout = fig.transFigure._boxout
 
     old_aspect = []
     locator_list = []
     sentinel = object()
     for ax in fig.axes:
-        locator = ax.get_axes_locator()
-        if locator is not None:
-            ax.apply_aspect(locator(ax, renderer))
-        locator_list.append(locator)
+        locator_list.append(ax.get_axes_locator())
         current_pos = ax.get_position(original=False).frozen()
         ax.set_axes_locator(lambda a, r, _pos=current_pos: _pos)
         # override the method that enforces the aspect ratio on the Axes
@@ -47,6 +46,7 @@ def adjust_bbox(fig, bbox_inches, renderer, fixed_dpi=None):
 
         fig.bbox = origBbox
         fig.bbox_inches = origBboxInches
+        fig.set_layout_engine(orig_layout)
         fig.transFigure._boxout = _boxout
         fig.transFigure.invalidate()
         fig.patch.set_bounds(0, 0, 1, 1)
@@ -70,7 +70,7 @@ def adjust_bbox(fig, bbox_inches, renderer, fixed_dpi=None):
     return restore_bbox
 
 
-def process_figure_for_rasterizing(fig, bbox_inches_restore, renderer, fixed_dpi=None):
+def process_figure_for_rasterizing(fig, bbox_inches_restore, fixed_dpi=None):
     """
     A function that needs to be called when figure dpi changes during the
     drawing (e.g., rasterizing).  It recovers the bbox and re-adjust it with
@@ -79,6 +79,6 @@ def process_figure_for_rasterizing(fig, bbox_inches_restore, renderer, fixed_dpi
 
     bbox_inches, restore_bbox = bbox_inches_restore
     restore_bbox()
-    r = adjust_bbox(fig, bbox_inches, renderer, fixed_dpi)
+    r = adjust_bbox(fig, bbox_inches, fixed_dpi)
 
     return bbox_inches, r

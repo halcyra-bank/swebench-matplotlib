@@ -1,53 +1,52 @@
-from math import ceil, floor
+import numpy as np
 
+from .. import _api, cbook
+try:
+    from . import backend_cairo
+except ImportError as e:
+    raise ImportError('backend Gtk4Agg requires cairo') from e
 from . import backend_agg, backend_gtk4
-from .backend_gtk4 import GLib, Gdk, Graphene, _BackendGTK4, _USE_SCALED_TEXTURE
-
-if _USE_SCALED_TEXTURE:
-    from .backend_gtk4 import Gsk
+from .backend_cairo import cairo
+from .backend_gtk4 import Gtk, _BackendGTK4
 
 
-class FigureCanvasGTK4Agg(backend_agg.FigureCanvasAgg,
-                          backend_gtk4.FigureCanvasGTK4):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._texture = None
+class FigureCanvasGTK4Agg(backend_gtk4.FigureCanvasGTK4,
+                          backend_agg.FigureCanvasAgg):
+    def __init__(self, figure):
+        backend_gtk4.FigureCanvasGTK4.__init__(self, figure)
 
-    def on_snapshot_event(self, snapshot):
-        if self._idle_draw_id:
-            GLib.source_remove(self._idle_draw_id)
-            self._idle_draw_id = 0
-            self.draw()
+    def on_draw_event(self, widget, ctx):
+        scale = self.device_pixel_ratio
+        allocation = self.get_allocation()
 
-            view = self.get_renderer().buffer_rgba()
-            buf = GLib.Bytes.new(bytes(view))
-            self._texture = Gdk.MemoryTexture.new(view.shape[1], view.shape[0],
-                                                  Gdk.MemoryFormat.R8G8B8A8,
-                                                  buf, view.strides[0])
+        Gtk.render_background(
+            self.get_style_context(), ctx,
+            allocation.x, allocation.y,
+            allocation.width, allocation.height)
 
-        width = self.get_width()
-        height = self.get_height()
-        # Yes, Graphene.Rect really does have this strange initialization API.
-        area = Graphene.Rect()
-        Graphene.Rect.init(
-            area,
-            # Snap the texture to a physical pixel so it is not blurred.
-            1 - ceil(self.device_pixel_ratio) / self.device_pixel_ratio,
-            1 - ceil(self.device_pixel_ratio) / self.device_pixel_ratio,
-            ceil(width * self.device_pixel_ratio),
-            ceil(height * self.device_pixel_ratio))
+        ctx = backend_cairo._to_context(ctx)
 
-        snapshot.save()
-        snapshot.scale(1 / self.device_pixel_ratio, 1 / self.device_pixel_ratio)
+        buf = cbook._unmultiplied_rgba8888_to_premultiplied_argb32(
+            np.asarray(self.get_renderer().buffer_rgba()))
+        height, width, _ = buf.shape
+        image = cairo.ImageSurface.create_for_data(
+            buf.ravel().data, cairo.FORMAT_ARGB32, width, height)
+        image.set_device_scale(scale, scale)
+        ctx.set_source_surface(image, 0, 0)
+        ctx.paint()
 
-        if (_USE_SCALED_TEXTURE and
-                self._texture.get_height() == floor(area.size.height)):
-            snapshot.append_scaled_texture(self._texture, Gsk.ScalingFilter.NEAREST,
-                                           area)
-        else:
-            snapshot.append_texture(self._texture, area)
+        return False
 
-        snapshot.restore()
+    def draw(self):
+        # Call these explicitly because GTK's draw is a GObject method which
+        # isn't cooperative with Python class methods.
+        backend_agg.FigureCanvasAgg.draw(self)
+        backend_gtk4.FigureCanvasGTK4.draw(self)
+
+
+@_api.deprecated("3.6", alternative="backend_gtk4.FigureManagerGTK4")
+class FigureManagerGTK4Agg(backend_gtk4.FigureManagerGTK4):
+    pass
 
 
 @_BackendGTK4.export

@@ -15,7 +15,6 @@ from PIL import Image
 
 import matplotlib as mpl
 from matplotlib import _api, cbook, font_manager as fm
-from matplotlib.artist import BlendMode
 from matplotlib.backend_bases import (
      _Backend, FigureCanvasBase, FigureManagerBase, RendererBase)
 from matplotlib.backends.backend_mixed import MixedModeRenderer
@@ -25,9 +24,9 @@ from matplotlib.path import Path
 from matplotlib import _path
 from matplotlib.transforms import Affine2D, Affine2DBase
 
-
 _log = logging.getLogger(__name__)
 
+backend_version = mpl.__version__
 
 # ----------------------------------------------------------------------
 # SimpleXMLWriter class
@@ -67,6 +66,11 @@ _log = logging.getLogger(__name__)
 # --------------------------------------------------------------------
 
 
+@_api.deprecated("3.6", alternative="Vendor the code")
+def escape_cdata(s):
+    return _escape_cdata(s)
+
+
 def _escape_cdata(s):
     s = s.replace("&", "&amp;")
     s = s.replace("<", "&lt;")
@@ -77,9 +81,19 @@ def _escape_cdata(s):
 _escape_xml_comment = re.compile(r'-(?=-)')
 
 
+@_api.deprecated("3.6", alternative="Vendor the code")
+def escape_comment(s):
+    return _escape_comment.sub(s)
+
+
 def _escape_comment(s):
     s = _escape_cdata(s)
     return _escape_xml_comment.sub('- ', s)
+
+
+@_api.deprecated("3.6", alternative="Vendor the code")
+def escape_attrib(s):
+    return _escape_attrib(s)
 
 
 def _escape_attrib(s):
@@ -97,15 +111,20 @@ def _quote_escape_attrib(s):
             '"' + _escape_attrib(s) + '"')
 
 
+@_api.deprecated("3.6", alternative="Vendor the code")
+def short_float_fmt(x):
+    return _short_float_fmt(x)
+
+
 def _short_float_fmt(x):
     """
     Create a short string representation of a float, which is %f
     formatting with trailing zeros and the decimal point removed.
     """
-    return f'{x:f}'.rstrip('0').rstrip('.')
+    return '{0:f}'.format(x).rstrip('0').rstrip('.')
 
 
-class _XMLWriter:
+class XMLWriter:
     """
     Parameters
     ----------
@@ -134,7 +153,7 @@ class _XMLWriter:
             self.__write(_escape_cdata(data))
             self.__data = []
 
-    def start(self, tag, attrib=None, **extra):
+    def start(self, tag, attrib={}, **extra):
         """
         Open a new element.  Attributes can be given as keyword
         arguments, or as a string/string dictionary. The method returns
@@ -153,19 +172,17 @@ class _XMLWriter:
         -------
         An element identifier.
         """
-        if attrib is None:
-            attrib = {}
         self.__flush()
         tag = _escape_cdata(tag)
         self.__data = []
         self.__tags.append(tag)
         self.__write(self.__indentation[:len(self.__tags) - 1])
-        self.__write(f"<{tag}")
+        self.__write("<%s" % tag)
         for k, v in {**attrib, **extra}.items():
             if v:
                 k = _escape_cdata(k)
                 v = _quote_escape_attrib(v)
-                self.__write(f' {k}={v}')
+                self.__write(' %s=%s' % (k, v))
         self.__open = 1
         return len(self.__tags) - 1
 
@@ -180,7 +197,7 @@ class _XMLWriter:
         """
         self.__flush()
         self.__write(self.__indentation[:len(self.__tags)])
-        self.__write(f"<!-- {_escape_comment(comment)} -->\n")
+        self.__write("<!-- %s -->\n" % _escape_comment(comment))
 
     def data(self, text):
         """
@@ -203,12 +220,11 @@ class _XMLWriter:
         tag
             Element tag.  If given, the tag must match the start tag.  If
             omitted, the current element is closed.
-        indent : bool, default: True
         """
         if tag:
-            assert self.__tags, f"unbalanced end({tag})"
+            assert self.__tags, "unbalanced end(%s)" % tag
             assert _escape_cdata(tag) == self.__tags[-1], \
-                f"expected end({self.__tags[-1]}), got {tag}"
+                "expected end(%s), got %s" % (self.__tags[-1], tag)
         else:
             assert self.__tags, "unbalanced end()"
         tag = self.__tags.pop()
@@ -220,7 +236,7 @@ class _XMLWriter:
             return
         if indent:
             self.__write(self.__indentation[:len(self.__tags)])
-        self.__write(f"</{tag}>\n")
+        self.__write("</%s>\n" % tag)
 
     def close(self, id):
         """
@@ -235,14 +251,12 @@ class _XMLWriter:
         while len(self.__tags) > id:
             self.end()
 
-    def element(self, tag, text=None, attrib=None, **extra):
+    def element(self, tag, text=None, attrib={}, **extra):
         """
         Add an entire element.  This is the same as calling :meth:`start`,
         :meth:`data`, and :meth:`end` in sequence. The *text* argument can be
         omitted.
         """
-        if attrib is None:
-            attrib = {}
         self.start(tag, attrib, **extra)
         if text:
             self.data(text)
@@ -251,15 +265,6 @@ class _XMLWriter:
     def flush(self):
         """Flush the output stream."""
         pass  # replaced by the constructor
-
-
-@mpl._api.deprecated("3.11")
-class XMLWriter(_XMLWriter):
-    """
-    An XML writer class.
-
-    :meta private:
-    """
 
 
 def _generate_transform(transform_list):
@@ -271,59 +276,26 @@ def _generate_transform(transform_list):
             continue
         if type == 'matrix' and isinstance(value, Affine2DBase):
             value = value.to_values()
-        parts.append('{}({})'.format(
+        parts.append('%s(%s)' % (
             type, ' '.join(_short_float_fmt(x) for x in value)))
     return ' '.join(parts)
+
+
+@_api.deprecated("3.6")
+def generate_transform(transform_list=None):
+    return _generate_transform(transform_list or [])
 
 
 def _generate_css(attrib):
     return "; ".join(f"{k}: {v}" for k, v in attrib.items())
 
 
+@_api.deprecated("3.6")
+def generate_css(attrib=None):
+    return _generate_css(attrib or {})
+
+
 _capstyle_d = {'projecting': 'square', 'butt': 'butt', 'round': 'round'}
-
-
-def _check_is_str(info, key):
-    if not isinstance(info, str):
-        raise TypeError(f'Invalid type for {key} metadata. Expected str, not '
-                        f'{type(info)}.')
-
-
-def _check_is_iterable_of_str(infos, key):
-    if np.iterable(infos):
-        for info in infos:
-            if not isinstance(info, str):
-                raise TypeError(f'Invalid type for {key} metadata. Expected '
-                                f'iterable of str, not {type(info)}.')
-    else:
-        raise TypeError(f'Invalid type for {key} metadata. Expected str or '
-                        f'iterable of str, not {type(infos)}.')
-
-
-def _svg_blend_mode(mpl_blend_mode):
-    supported_blend_modes = {
-        "normal": "normal",
-        "multiply": "multiply",
-        "screen": "screen",
-        "overlay": "overlay",
-        "darken": "darken",
-        "lighten": "lighten",
-        "color dodge": "color-dodge",
-        "color burn": "color-burn",
-        "hard light": "hard-light",
-        "soft light": "soft-light",
-        "difference": "difference",
-        "exclusion": "exclusion",
-        "hue": "hue",
-        "saturation": "saturation",
-        "color": "color",
-        "luminosity": "luminosity",
-    }
-    if mpl_blend_mode in supported_blend_modes:
-        return supported_blend_modes[mpl_blend_mode]
-    _log.warning(f"The '{mpl_blend_mode}' blend mode is not supported by the SVG "
-                 f"backend. Falling back to the 'normal' blend mode.")
-    return "normal"
 
 
 class RendererSVG(RendererBase):
@@ -331,7 +303,7 @@ class RendererSVG(RendererBase):
                  *, metadata=None):
         self.width = width
         self.height = height
-        self.writer = _XMLWriter(svgwriter)
+        self.writer = XMLWriter(svgwriter)
         self.image_dpi = image_dpi  # actual dpi at which we rasterize stuff
 
         if basename is None:
@@ -342,14 +314,12 @@ class RendererSVG(RendererBase):
 
         self._groupd = {}
         self._image_counter = itertools.count()
-        self._clip_path_ids = {}
         self._clipd = {}
         self._markers = {}
         self._path_collection_id = 0
         self._hatchd = {}
         self._has_gouraud = False
         self._n_gradients = 0
-        self._group_states = []
 
         super().__init__()
         self._glyph_map = dict()
@@ -358,29 +328,14 @@ class RendererSVG(RendererBase):
         svgwriter.write(svgProlog)
         self._start_id = self.writer.start(
             'svg',
-            width=f'{str_width}pt',
-            height=f'{str_height}pt',
-            viewBox=f'0 0 {str_width} {str_height}',
+            width='%spt' % str_width,
+            height='%spt' % str_height,
+            viewBox='0 0 %s %s' % (str_width, str_height),
             xmlns="http://www.w3.org/2000/svg",
             version="1.1",
-            id=mpl.rcParams['svg.id'],
             attrib={'xmlns:xlink': "http://www.w3.org/1999/xlink"})
         self._write_metadata(metadata)
         self._write_default_style()
-
-    def _get_clippath_id(self, clippath):
-        """
-        Returns a stable and unique identifier for the *clippath* argument
-        object within the current rendering context.
-
-        This allows plots that include custom clip paths to produce identical
-        SVG output on each render, provided that the :rc:`svg.hashsalt` config
-        setting and the ``SOURCE_DATE_EPOCH`` build-time environment variable
-        are set to fixed values.
-        """
-        if clippath not in self._clip_path_ids:
-            self._clip_path_ids[clippath] = len(self._clip_path_ids)
-        return self._clip_path_ids[clippath]
 
     def finalize(self):
         self._write_clips()
@@ -404,9 +359,7 @@ class RendererSVG(RendererBase):
         writer = self.writer
 
         if 'Title' in metadata:
-            title = metadata['Title']
-            _check_is_str(title, 'Title')
-            writer.element('title', text=title)
+            writer.element('title', text=metadata['Title'])
 
         # Special handling.
         date = metadata.get('Date', None)
@@ -423,14 +376,14 @@ class RendererSVG(RendererBase):
                     elif isinstance(d, (datetime.datetime, datetime.date)):
                         dates.append(d.isoformat())
                     else:
-                        raise TypeError(
-                            f'Invalid type for Date metadata. '
-                            f'Expected iterable of str, date, or datetime, '
-                            f'not {type(d)}.')
+                        raise ValueError(
+                            'Invalid type for Date metadata. '
+                            'Expected iterable of str, date, or datetime, '
+                            'not {!r}.'.format(type(d)))
             else:
-                raise TypeError(f'Invalid type for Date metadata. '
-                                f'Expected str, date, datetime, or iterable '
-                                f'of the same, not {type(date)}.')
+                raise ValueError('Invalid type for Date metadata. '
+                                 'Expected str, date, datetime, or iterable '
+                                 'of the same, not {!r}.'.format(type(date)))
             metadata['Date'] = '/'.join(dates)
         elif 'Date' not in metadata:
             # Do not add `Date` if the user explicitly set `Date` to `None`
@@ -438,7 +391,7 @@ class RendererSVG(RendererBase):
             # See https://reproducible-builds.org/specs/source-date-epoch/
             date = os.getenv("SOURCE_DATE_EPOCH")
             if date:
-                date = datetime.datetime.fromtimestamp(int(date), datetime.timezone.utc)
+                date = datetime.datetime.utcfromtimestamp(int(date))
                 metadata['Date'] = date.replace(tzinfo=UTC).isoformat()
             else:
                 metadata['Date'] = datetime.datetime.today().isoformat()
@@ -462,40 +415,36 @@ class RendererSVG(RendererBase):
             writer.element('dc:type', attrib={'rdf:resource': uri})
 
         # Single value only.
-        for key in ['Title', 'Coverage', 'Date', 'Description', 'Format',
-                    'Identifier', 'Language', 'Relation', 'Source']:
-            info = metadata.pop(key, None)
+        for key in ['title', 'coverage', 'date', 'description', 'format',
+                    'identifier', 'language', 'relation', 'source']:
+            info = metadata.pop(key.title(), None)
             if info is not None:
                 mid = ensure_metadata(mid)
-                _check_is_str(info, key)
-                writer.element(f'dc:{key.lower()}', text=info)
+                writer.element(f'dc:{key}', text=info)
 
         # Multiple Agent values.
-        for key in ['Creator', 'Contributor', 'Publisher', 'Rights']:
-            agents = metadata.pop(key, None)
+        for key in ['creator', 'contributor', 'publisher', 'rights']:
+            agents = metadata.pop(key.title(), None)
             if agents is None:
                 continue
 
             if isinstance(agents, str):
                 agents = [agents]
 
-            _check_is_iterable_of_str(agents, key)
-            # Now we know that we have an iterable of str
             mid = ensure_metadata(mid)
-            writer.start(f'dc:{key.lower()}')
+            writer.start(f'dc:{key}')
             for agent in agents:
                 writer.start('cc:Agent')
                 writer.element('dc:title', text=agent)
                 writer.end('cc:Agent')
-            writer.end(f'dc:{key.lower()}')
+            writer.end(f'dc:{key}')
 
         # Multiple values.
         keywords = metadata.pop('Keywords', None)
         if keywords is not None:
             if isinstance(keywords, str):
                 keywords = [keywords]
-            _check_is_iterable_of_str(keywords, 'Keywords')
-            # Now we know that we have an iterable of str
+
             mid = ensure_metadata(mid)
             writer.start('dc:subject')
             writer.start('rdf:Bag')
@@ -527,10 +476,18 @@ class RendererSVG(RendererBase):
         m = hashlib.sha256()
         m.update(salt.encode('utf8'))
         m.update(str(content).encode('utf8'))
-        return f'{type}{m.hexdigest()[:10]}'
+        return '%s%s' % (type, m.hexdigest()[:10])
 
     def _make_flip_transform(self, transform):
         return transform + Affine2D().scale(1, -1).translate(0, self.height)
+
+    def _get_font(self, prop):
+        fname = fm.findfont(prop)
+        font = fm.get_font(fname)
+        font.clear()
+        size = prop.get_size_in_points()
+        font.set_size(size, 72.0)
+        return font
 
     def _get_hatch(self, gc, rgbFace):
         """
@@ -541,12 +498,11 @@ class RendererSVG(RendererBase):
         edge = gc.get_hatch_color()
         if edge is not None:
             edge = tuple(edge)
-        lw = gc.get_hatch_linewidth()
-        dictkey = (gc.get_hatch(), rgbFace, edge, lw)
+        dictkey = (gc.get_hatch(), rgbFace, edge)
         oid = self._hatchd.get(dictkey)
         if oid is None:
             oid = self._make_id('h', dictkey)
-            self._hatchd[dictkey] = ((gc.get_hatch_path(), rgbFace, edge, lw), oid)
+            self._hatchd[dictkey] = ((gc.get_hatch_path(), rgbFace, edge), oid)
         else:
             _, oid = oid
         return oid
@@ -557,7 +513,7 @@ class RendererSVG(RendererBase):
         HATCH_SIZE = 72
         writer = self.writer
         writer.start('defs')
-        for (path, face, stroke, lw), oid in self._hatchd.values():
+        for (path, face, stroke), oid in self._hatchd.values():
             writer.start(
                 'pattern',
                 id=oid,
@@ -581,7 +537,7 @@ class RendererSVG(RendererBase):
             hatch_style = {
                     'fill': rgb2hex(stroke),
                     'stroke': rgb2hex(stroke),
-                    'stroke-width': str(lw),
+                    'stroke-width': str(mpl.rcParams['hatch.linewidth']),
                     'stroke-linecap': 'butt',
                     'stroke-linejoin': 'miter'
                     }
@@ -602,7 +558,7 @@ class RendererSVG(RendererBase):
         forced_alpha = gc.get_forced_alpha()
 
         if gc.get_hatch() is not None:
-            attrib['fill'] = f"url(#{self._get_hatch(gc, rgbFace)})"
+            attrib['fill'] = "url(#%s)" % self._get_hatch(gc, rgbFace)
             if (rgbFace is not None and len(rgbFace) == 4 and rgbFace[3] != 1.0
                     and not forced_alpha):
                 attrib['fill-opacity'] = _short_float_fmt(rgbFace[3])
@@ -618,10 +574,6 @@ class RendererSVG(RendererBase):
 
         if forced_alpha and gc.get_alpha() != 1.0:
             attrib['opacity'] = _short_float_fmt(gc.get_alpha())
-        if (blend_mode := _svg_blend_mode(gc.get_blend_mode())) != "normal":
-            attrib["mix-blend-mode"] = blend_mode
-        if (fill_rule := gc.get_fill_rule()) != "nonzero":
-            attrib["fill-rule"] = fill_rule
 
         offset, seq = gc.get_dashes()
         if seq is not None:
@@ -652,7 +604,7 @@ class RendererSVG(RendererBase):
         clippath, clippath_trans = gc.get_clip_path()
         if clippath is not None:
             clippath_trans = self._make_flip_transform(clippath_trans)
-            dictkey = (self._get_clippath_id(clippath), str(clippath_trans))
+            dictkey = (id(clippath), str(clippath_trans))
         elif cliprect is not None:
             x, y, w, h = cliprect.bounds
             y = self.height-(y+h)
@@ -667,13 +619,8 @@ class RendererSVG(RendererBase):
             else:
                 self._clipd[dictkey] = (dictkey, oid)
         else:
-            _, oid = clip
+            clip, oid = clip
         return {'clip-path': f'url(#{oid})'}
-
-    def _get_blendmode_attr(self, gc):
-        if (blend_mode := _svg_blend_mode(gc.get_blend_mode())) != "normal":
-            return {"style": f"mix-blend-mode: {blend_mode}"}
-        return {}
 
     def _write_clips(self):
         if not len(self._clipd):
@@ -698,50 +645,16 @@ class RendererSVG(RendererBase):
             writer.end('clipPath')
         writer.end('defs')
 
-    def _open_group(self, group_type, s, *, gid=None, blend_mode=None, alpha=None):
-        self._group_states.append((group_type, s))
-        if gid is None:
-            self._groupd[s] = self._groupd.get(s, 0) + 1
-            gid = f"{s}_{self._groupd[s]:d}"
-
-        attrib = {'id': gid}
-        if blend_mode is not None and alpha is not None:
-            attrib['style'] = ("isolation: isolate; "
-                               f"mix-blend-mode: {_svg_blend_mode(blend_mode)}; "
-                               f"opacity: {alpha}")
-
-        self.writer.start('g', attrib=attrib)
-
     def open_group(self, s, gid=None):
         # docstring inherited
-        self._open_group('group', s, gid=gid)
+        if gid:
+            self.writer.start('g', id=gid)
+        else:
+            self._groupd[s] = self._groupd.get(s, 0) + 1
+            self.writer.start('g', id="%s_%d" % (s, self._groupd[s]))
 
     def close_group(self, s):
         # docstring inherited
-        group_type, current_s = self._group_states.pop()
-        if s != current_s:
-            raise RuntimeError(f"Cannot close group element '{s}' because the open "
-                               f"group element is '{current_s}'.")
-        if group_type != 'group':
-            raise RuntimeError(f"Cannot close group element '{s}' because it includes "
-                               "a blend group that has not been closed.")
-        self.writer.end('g')
-
-    def open_blend_group(self, blend_mode, *, alpha=1, knockout=False):
-        # docstring inherited
-        if blend_mode is not None:
-            _api.check_in_list(BlendMode, blend_mode=blend_mode)
-        if knockout:
-            _log.warning("Knockout blend groups are not supported by the SVG backend. "
-                         "Falling back to a non-knockout blend group.")
-        self._open_group('blend', 'mplblend', blend_mode=blend_mode, alpha=alpha)
-
-    def close_blend_group(self):
-        # docstring inherited
-        group_type, s = self._group_states.pop()
-        if group_type != 'blend':
-            raise RuntimeError("Cannot close the blend group because group element "
-                               f"'{s}' is in the group and has not been closed.")
         self.writer.end('g')
 
     def option_image_nocomposite(self):
@@ -768,7 +681,7 @@ class RendererSVG(RendererBase):
             sketch=gc.get_sketch_params())
 
         if gc.get_url() is not None:
-            self.writer.start('a', {'xlink:href': gc.get_url(), 'target': '_blank'})
+            self.writer.start('a', {'xlink:href': gc.get_url()})
         self.writer.element('path', d=path_data, **self._get_clip_attrs(gc),
                             style=self._get_style(gc, rgbFace))
         if gc.get_url() is not None:
@@ -799,11 +712,9 @@ class RendererSVG(RendererBase):
             writer.end('defs')
             self._markers[dictkey] = oid
 
-        writer.start('g', **self._get_clip_attrs(gc), **self._get_blendmode_attr(gc))
-        if gc.get_url() is not None:
-            self.writer.start('a', {'xlink:href': gc.get_url(), 'target': '_blank'})
+        writer.start('g', **self._get_clip_attrs(gc))
         trans_and_flip = self._make_flip_transform(trans)
-        attrib = {'xlink:href': f'#{oid}'}
+        attrib = {'xlink:href': '#%s' % oid}
         clip = (0, 0, self.width*72, self.height*72)
         for vertices, code in path.iter_segments(
                 trans_and_flip, clip=clip, simplify=False):
@@ -813,16 +724,12 @@ class RendererSVG(RendererBase):
                 attrib['y'] = _short_float_fmt(y)
                 attrib['style'] = self._get_style(gc, rgbFace)
                 writer.element('use', attrib=attrib)
-        if gc.get_url() is not None:
-            self.writer.end('a')
         writer.end('g')
 
     def draw_path_collection(self, gc, master_transform, paths, all_transforms,
-                             offsets, offset_trans, facecolors, edgecolors,
+                             offsets, offsetTrans, facecolors, edgecolors,
                              linewidths, linestyles, antialiaseds, urls,
-                             offset_position, *, hatchcolors=None):
-        if hatchcolors is None:
-            hatchcolors = []
+                             offset_position):
         # Is the optimization worth it? Rough calculation:
         # cost of emitting a path in-line is
         #    (len_path + 5) * uses_per_path
@@ -836,9 +743,9 @@ class RendererSVG(RendererBase):
         if not should_do_optimization:
             return super().draw_path_collection(
                 gc, master_transform, paths, all_transforms,
-                offsets, offset_trans, facecolors, edgecolors,
+                offsets, offsetTrans, facecolors, edgecolors,
                 linewidths, linestyles, antialiaseds, urls,
-                offset_position, hatchcolors=hatchcolors)
+                offset_position)
 
         writer = self.writer
         path_codes = []
@@ -847,25 +754,24 @@ class RendererSVG(RendererBase):
                 master_transform, paths, all_transforms)):
             transform = Affine2D(transform.get_matrix()).scale(1.0, -1.0)
             d = self._convert_path(path, transform, simplify=False)
-            oid = 'C{:x}_{:x}_{}'.format(
+            oid = 'C%x_%x_%s' % (
                 self._path_collection_id, i, self._make_id('', d))
             writer.element('path', id=oid, d=d)
             path_codes.append(oid)
         writer.end('defs')
 
         for xo, yo, path_id, gc0, rgbFace in self._iter_collection(
-                gc, path_codes, offsets, offset_trans,
-                facecolors, edgecolors, linewidths, linestyles,
-                antialiaseds, urls, offset_position, hatchcolors=hatchcolors):
+                gc, master_transform, all_transforms, path_codes, offsets,
+                offsetTrans, facecolors, edgecolors, linewidths, linestyles,
+                antialiaseds, urls, offset_position):
             url = gc0.get_url()
             if url is not None:
-                writer.start('a', attrib={'xlink:href': url, 'target': '_blank'})
+                writer.start('a', attrib={'xlink:href': url})
             clip_attrs = self._get_clip_attrs(gc0)
-            blendmode_attr = self._get_blendmode_attr(gc0)
-            if clip_attrs or blendmode_attr:
-                writer.start('g', **clip_attrs, **blendmode_attr)
+            if clip_attrs:
+                writer.start('g', **clip_attrs)
             attrib = {
-                'xlink:href': f'#{path_id}',
+                'xlink:href': '#%s' % path_id,
                 'x': _short_float_fmt(xo),
                 'y': _short_float_fmt(self.height - yo),
                 'style': self._get_style(gc0, rgbFace)
@@ -878,7 +784,9 @@ class RendererSVG(RendererBase):
 
         self._path_collection_id += 1
 
-    def _draw_gouraud_triangle(self, transformed_points, colors):
+    def draw_gouraud_triangle(self, gc, points, colors, trans):
+        # docstring inherited
+
         # This uses a method described here:
         #
         #   http://www.svgopen.org/2005/papers/Converting3DFaceToSVG/index.html
@@ -890,17 +798,43 @@ class RendererSVG(RendererBase):
         # opposite edge.  Underlying these three gradients is a solid
         # triangle whose color is the average of all three points.
 
+        writer = self.writer
+        if not self._has_gouraud:
+            self._has_gouraud = True
+            writer.start(
+                'filter',
+                id='colorAdd')
+            writer.element(
+                'feComposite',
+                attrib={'in': 'SourceGraphic'},
+                in2='BackgroundImage',
+                operator='arithmetic',
+                k2="1", k3="1")
+            writer.end('filter')
+            # feColorMatrix filter to correct opacity
+            writer.start(
+                'filter',
+                id='colorMat')
+            writer.element(
+                'feColorMatrix',
+                attrib={'type': 'matrix'},
+                values='1 0 0 0 0 \n0 1 0 0 0 \n0 0 1 0 0' +
+                       ' \n1 1 1 1 0 \n0 0 0 0 1 ')
+            writer.end('filter')
+
         avg_color = np.average(colors, axis=0)
         if avg_color[-1] == 0:
             # Skip fully-transparent triangles
             return
 
-        writer = self.writer
+        trans_and_flip = self._make_flip_transform(trans)
+        tpoints = trans_and_flip.transform(points)
+
         writer.start('defs')
         for i in range(3):
-            x1, y1 = transformed_points[i]
-            x2, y2 = transformed_points[(i + 1) % 3]
-            x3, y3 = transformed_points[(i + 2) % 3]
+            x1, y1 = tpoints[i]
+            x2, y2 = tpoints[(i + 1) % 3]
+            x3, y3 = tpoints[(i + 2) % 3]
             rgba_color = colors[i]
 
             if x2 == x3:
@@ -919,7 +853,7 @@ class RendererSVG(RendererBase):
 
             writer.start(
                 'linearGradient',
-                id=f"GR{self._n_gradients:x}_{i:d}",
+                id="GR%x_%d" % (self._n_gradients, i),
                 gradientUnits="userSpaceOnUse",
                 x1=_short_float_fmt(x1), y1=_short_float_fmt(y1),
                 x2=_short_float_fmt(xb), y2=_short_float_fmt(yb))
@@ -940,9 +874,9 @@ class RendererSVG(RendererBase):
         writer.end('defs')
 
         # triangle formation using "path"
-        dpath = (f"M {_short_float_fmt(x1)},{_short_float_fmt(y1)}"
-                 f" L {_short_float_fmt(x2)},{_short_float_fmt(y2)}"
-                 f" {_short_float_fmt(x3)},{_short_float_fmt(y3)} Z")
+        dpath = "M " + _short_float_fmt(x1)+',' + _short_float_fmt(y1)
+        dpath += " L " + _short_float_fmt(x2) + ',' + _short_float_fmt(y2)
+        dpath += " " + _short_float_fmt(x3) + ',' + _short_float_fmt(y3) + " Z"
 
         writer.element(
             'path',
@@ -961,20 +895,20 @@ class RendererSVG(RendererBase):
         writer.element(
             'path',
             attrib={'d': dpath,
-                    'fill': f'url(#GR{self._n_gradients:x}_0)',
+                    'fill': 'url(#GR%x_0)' % self._n_gradients,
                     'shape-rendering': "crispEdges"})
 
         writer.element(
             'path',
             attrib={'d': dpath,
-                    'fill': f'url(#GR{self._n_gradients:x}_1)',
+                    'fill': 'url(#GR%x_1)' % self._n_gradients,
                     'filter': 'url(#colorAdd)',
                     'shape-rendering': "crispEdges"})
 
         writer.element(
             'path',
             attrib={'d': dpath,
-                    'fill': f'url(#GR{self._n_gradients:x}_2)',
+                    'fill': 'url(#GR%x_2)' % self._n_gradients,
                     'filter': 'url(#colorAdd)',
                     'shape-rendering': "crispEdges"})
 
@@ -984,36 +918,11 @@ class RendererSVG(RendererBase):
 
     def draw_gouraud_triangles(self, gc, triangles_array, colors_array,
                                transform):
-        writer = self.writer
-        writer.start('g', **self._get_clip_attrs(gc), **self._get_blendmode_attr(gc))
+        self.writer.start('g', **self._get_clip_attrs(gc))
         transform = transform.frozen()
-        trans_and_flip = self._make_flip_transform(transform)
-
-        if not self._has_gouraud:
-            self._has_gouraud = True
-            writer.start(
-                'filter',
-                id='colorAdd')
-            writer.element(
-                'feComposite',
-                attrib={'in': 'SourceGraphic'},
-                in2='BackgroundImage',
-                operator='arithmetic',
-                k2="1", k3="1")
-            writer.end('filter')
-            # feColorMatrix filter to correct opacity
-            writer.start(
-                'filter',
-                id='colorMat')
-            writer.element(
-                'feColorMatrix',
-                type='matrix',
-                values='1 0 0 0 0 \n0 1 0 0 0 \n0 0 1 0 0 \n1 1 1 1 0 \n0 0 0 0 1 ')
-            writer.end('filter')
-
-        for points, colors in zip(triangles_array, colors_array):
-            self._draw_gouraud_triangle(trans_and_flip.transform(points), colors)
-        writer.end('g')
+        for tri, col in zip(triangles_array, colors_array):
+            self.draw_gouraud_triangle(gc, tri, col, transform)
+        self.writer.end('g')
 
     def option_scale_image(self):
         # docstring inherited
@@ -1031,15 +940,14 @@ class RendererSVG(RendererBase):
             return
 
         clip_attrs = self._get_clip_attrs(gc)
-        blendmode_attr = self._get_blendmode_attr(gc)
-        if clip_attrs or blendmode_attr:
+        if clip_attrs:
             # Can't apply clip-path directly to the image because the image has
             # a transformation, which would also be applied to the clip-path.
-            self.writer.start('g', **clip_attrs, **blendmode_attr)
+            self.writer.start('g', **clip_attrs)
 
         url = gc.get_url()
         if url is not None:
-            self.writer.start('a', attrib={'xlink:href': url, 'target': '_blank'})
+            self.writer.start('a', attrib={'xlink:href': url})
 
         attrib = {}
         oid = gc.get_gid()
@@ -1054,7 +962,8 @@ class RendererSVG(RendererBase):
             if self.basename is None:
                 raise ValueError("Cannot save image data to filesystem when "
                                  "writing SVG to an in-memory buffer")
-            filename = f'{self.basename}.image{next(self._image_counter)}.png'
+            filename = '{}.image{}.png'.format(
+                self.basename, next(self._image_counter))
             _log.info('Writing image file for inclusion: %s', filename)
             Image.fromarray(im).save(filename)
             oid = oid or 'Im_' + self._make_id('image', filename)
@@ -1064,6 +973,7 @@ class RendererSVG(RendererBase):
         if transform is None:
             w = 72.0 * w / self.image_dpi
             h = 72.0 * h / self.image_dpi
+
             self.writer.element(
                 'image',
                 transform=_generate_transform([
@@ -1071,23 +981,29 @@ class RendererSVG(RendererBase):
                 x=_short_float_fmt(x),
                 y=_short_float_fmt(-(self.height - y - h)),
                 width=_short_float_fmt(w), height=_short_float_fmt(h),
-                attrib=attrib,
-            )
+                attrib=attrib)
         else:
             alpha = gc.get_alpha()
             if alpha != 1.0:
                 attrib['opacity'] = _short_float_fmt(alpha)
+
             flipped = (
-                Affine2D().scale(1 / w, 1 / h)
-                + transform
-                + Affine2D().translate(x, y).scale(1, -1).translate(0, self.height))
+                Affine2D().scale(1.0 / w, 1.0 / h) +
+                transform +
+                Affine2D()
+                .translate(x, y)
+                .scale(1.0, -1.0)
+                .translate(0.0, self.height))
+
+            attrib['transform'] = _generate_transform(
+                [('matrix', flipped.frozen())])
+            attrib['style'] = (
+                'image-rendering:crisp-edges;'
+                'image-rendering:pixelated')
             self.writer.element(
                 'image',
                 width=_short_float_fmt(w), height=_short_float_fmt(h),
-                attrib=attrib,
-                transform=_generate_transform([('matrix', flipped.frozen())]),
-                style='image-rendering:crisp-edges;image-rendering:pixelated',
-            )
+                attrib=attrib)
 
         if url is not None:
             self.writer.end('a')
@@ -1102,22 +1018,33 @@ class RendererSVG(RendererBase):
         writer = self.writer
         if glyph_map_new:
             writer.start('defs')
-            for glyph_repr, (vertices, codes) in glyph_map_new.items():
-                glyph_repr = self._adjust_glyph_repr(glyph_repr)
+            for char_id, (vertices, codes) in glyph_map_new.items():
+                char_id = self._adjust_char_id(char_id)
                 # x64 to go back to FreeType's internal (integral) units.
                 path_data = self._convert_path(
                     Path(vertices * 64, codes), simplify=False)
                 writer.element(
-                    'path', id=glyph_repr, d=path_data,
+                    'path', id=char_id, d=path_data,
                     transform=_generate_transform([('scale', (1 / 64,))]))
             writer.end('defs')
             self._glyph_map.update(glyph_map_new)
 
-    def _adjust_glyph_repr(self, glyph_repr):
-        return glyph_repr.replace("%20", "_")
+    def _adjust_char_id(self, char_id):
+        return char_id.replace("%20", "_")
 
     def _draw_text_as_path(self, gc, x, y, s, prop, angle, ismath, mtext=None):
-        # docstring inherited
+        """
+        Draw the text by converting them to paths using the textpath module.
+
+        Parameters
+        ----------
+        s : str
+            text to be converted
+        prop : `matplotlib.font_manager.FontProperties`
+            font property
+        ismath : bool
+            If True, use mathtext parser. If "TeX", use *usetex* mode.
+        """
         writer = self.writer
 
         writer.comment(s)
@@ -1127,11 +1054,6 @@ class RendererSVG(RendererBase):
         text2path = self._text2path
         color = rgb2hex(gc.get_rgb())
         fontsize = prop.get_size_in_points()
-        if mtext is not None:
-            features = mtext.get_fontfeatures()
-            language = mtext.get_language()
-        else:
-            features = language = None
 
         style = {}
         if color != '#000000':
@@ -1140,31 +1062,29 @@ class RendererSVG(RendererBase):
         if alpha != 1:
             style['opacity'] = _short_float_fmt(alpha)
         font_scale = fontsize / text2path.FONT_SCALE
-        writer.start(
-            'g',
-            style=_generate_css(style),
-            transform=_generate_transform([
+        attrib = {
+            'style': _generate_css(style),
+            'transform': _generate_transform([
                 ('translate', (x, y)),
                 ('rotate', (-angle,)),
-                ('scale', (font_scale, -font_scale)),
-            ]),
-        )
+                ('scale', (font_scale, -font_scale))]),
+        }
+        writer.start('g', attrib=attrib)
 
         if not ismath:
             font = text2path._get_font(prop)
-            glyph_info, glyph_map_new, rects = text2path.get_glyphs_with_font(
-                font, s, features=features, language=language,
-                glyph_map=glyph_map, return_new_glyphs_only=True)
+            _glyphs = text2path.get_glyphs_with_font(
+                font, s, glyph_map=glyph_map, return_new_glyphs_only=True)
+            glyph_info, glyph_map_new, rects = _glyphs
             self._update_glyph_map_defs(glyph_map_new)
 
-            for glyph_repr, xposition, yposition, scale in glyph_info:
-                writer.element(
-                    'use',
-                    transform=_generate_transform([
-                        ('translate', (xposition, yposition)),
-                        ('scale', (scale,)),
-                        ]),
-                    attrib={'xlink:href': f'#{glyph_repr}'})
+            for glyph_id, xposition, yposition, scale in glyph_info:
+                attrib = {'xlink:href': '#%s' % glyph_id}
+                if xposition != 0.0:
+                    attrib['x'] = _short_float_fmt(xposition)
+                if yposition != 0.0:
+                    attrib['y'] = _short_float_fmt(yposition)
+                writer.element('use', attrib=attrib)
 
         else:
             if ismath == "TeX":
@@ -1176,15 +1096,15 @@ class RendererSVG(RendererBase):
             glyph_info, glyph_map_new, rects = _glyphs
             self._update_glyph_map_defs(glyph_map_new)
 
-            for glyph_repr, xposition, yposition, scale in glyph_info:
-                glyph_repr = self._adjust_glyph_repr(glyph_repr)
+            for char_id, xposition, yposition, scale in glyph_info:
+                char_id = self._adjust_char_id(char_id)
                 writer.element(
                     'use',
                     transform=_generate_transform([
                         ('translate', (xposition, yposition)),
                         ('scale', (scale,)),
                         ]),
-                    attrib={'xlink:href': f'#{glyph_repr}'})
+                    attrib={'xlink:href': '#%s' % char_id})
 
             for verts, codes in rects:
                 path = Path(verts, codes)
@@ -1194,66 +1114,36 @@ class RendererSVG(RendererBase):
         writer.end('g')
 
     def _draw_text_as_text(self, gc, x, y, s, prop, angle, ismath, mtext=None):
-        # NOTE: If you change the font styling CSS, then be sure the check for
-        # svg.fonttype = none in `lib/matplotlib/testing/compare.py::convert` remains in
-        # sync. Also be sure to re-generate any SVG using this mode, or else such tests
-        # will fail to use the right converter for the expected images, and they will
-        # fail strangely.
         writer = self.writer
 
         color = rgb2hex(gc.get_rgb())
-        font_style = {}
-        color_style = {}
+        style = {}
         if color != '#000000':
-            color_style['fill'] = color
+            style['fill'] = color
 
         alpha = gc.get_alpha() if gc.get_forced_alpha() else gc.get_rgb()[3]
         if alpha != 1:
-            color_style['opacity'] = _short_float_fmt(alpha)
+            style['opacity'] = _short_float_fmt(alpha)
 
         if not ismath:
             attrib = {}
 
-            # Separate font style in their separate attributes
+            font_parts = []
             if prop.get_style() != 'normal':
-                font_style['font-style'] = prop.get_style()
+                font_parts.append(prop.get_style())
             if prop.get_variant() != 'normal':
-                font_style['font-variant'] = prop.get_variant()
-            weight = prop.get_weight()
-            weight = fm.weight_dict.get(weight, weight)  # convert to int
+                font_parts.append(prop.get_variant())
+            weight = fm.weight_dict[prop.get_weight()]
             if weight != 400:
-                font_style['font-weight'] = f'{weight}'
-
-            def _normalize_sans(name):
-                return 'sans-serif' if name in ['sans', 'sans serif'] else name
-
-            def _expand_family_entry(fn):
-                fn = _normalize_sans(fn)
-                # prepend generic font families with all configured font names
-                if fn in fm.font_family_aliases:
-                    # get all of the font names and fix spelling of sans-serif
-                    # (we accept 3 ways CSS only supports 1)
-                    for name in fm.FontManager._expand_aliases(fn):
-                        yield _normalize_sans(name)
-                # whether a generic name or a family name, it must appear at
-                # least once
-                yield fn
-
-            def _get_all_quoted_names(prop):
-                # only quote specific names, not generic names
-                return [name if name in fm.font_family_aliases else repr(name)
-                        for entry in prop.get_family()
-                        for name in _expand_family_entry(entry)]
-
-            font_style['font-size'] = f'{_short_float_fmt(prop.get_size())}px'
-            # ensure expansion, quoting, and dedupe of font names
-            font_style['font-family'] = ", ".join(
-                dict.fromkeys(_get_all_quoted_names(prop))
-                )
-
+                font_parts.append(f'{weight}')
+            font_parts.extend([
+                f'{_short_float_fmt(prop.get_size())}px',
+                f'{prop.get_family()[0]!r}',  # ensure quoting
+            ])
+            style['font'] = ' '.join(font_parts)
             if prop.get_stretch() != 'normal':
-                font_style['font-stretch'] = prop.get_stretch()
-            attrib['style'] = _generate_css({**font_style, **color_style})
+                style['font-stretch'] = prop.get_stretch()
+            attrib['style'] = _generate_css(style)
 
             if mtext and (angle == 0 or mtext.get_rotation_mode() == "anchor"):
                 # If text anchoring can be supported, get the original
@@ -1275,11 +1165,11 @@ class RendererSVG(RendererBase):
 
                 ha_mpl_to_svg = {'left': 'start', 'right': 'end',
                                  'center': 'middle'}
-                font_style['text-anchor'] = ha_mpl_to_svg[mtext.get_ha()]
+                style['text-anchor'] = ha_mpl_to_svg[mtext.get_ha()]
 
                 attrib['x'] = _short_float_fmt(ax)
                 attrib['y'] = _short_float_fmt(ay)
-                attrib['style'] = _generate_css({**font_style, **color_style})
+                attrib['style'] = _generate_css(style)
                 attrib['transform'] = _generate_transform([
                     ("rotate", (-angle, ax, ay))])
 
@@ -1299,7 +1189,7 @@ class RendererSVG(RendererBase):
             # Apply attributes to 'g', not 'text', because we likely have some
             # rectangles as well with the same style and transformation.
             writer.start('g',
-                         style=_generate_css({**font_style, **color_style}),
+                         style=_generate_css(style),
                          transform=_generate_transform([
                              ('translate', (x, y)),
                              ('rotate', (-angle,))]),
@@ -1309,34 +1199,45 @@ class RendererSVG(RendererBase):
 
             # Sort the characters by font, and output one tspan for each.
             spans = {}
-            for font, fontsize, ccode, glyph_index, new_x, new_y in glyphs:
+            for font, fontsize, thetext, new_x, new_y in glyphs:
                 entry = fm.ttfFontProperty(font)
-                font_style = {}
-                # Separate font style in its separate attributes
+                font_parts = []
                 if entry.style != 'normal':
-                    font_style['font-style'] = entry.style
+                    font_parts.append(entry.style)
                 if entry.variant != 'normal':
-                    font_style['font-variant'] = entry.variant
+                    font_parts.append(entry.variant)
                 if entry.weight != 400:
-                    font_style['font-weight'] = f'{entry.weight}'
-                font_style['font-size'] = f'{_short_float_fmt(fontsize)}px'
-                font_style['font-family'] = f'{entry.name!r}'  # ensure quoting
+                    font_parts.append(f'{entry.weight}')
+                font_parts.extend([
+                    f'{_short_float_fmt(fontsize)}px',
+                    f'{entry.name!r}',  # ensure quoting
+                ])
+                style = {'font': ' '.join(font_parts)}
                 if entry.stretch != 'normal':
-                    font_style['font-stretch'] = entry.stretch
-                style = _generate_css({**font_style, **color_style})
-                if ccode == 32:
-                    ccode = 0xa0  # non-breaking space
-                spans.setdefault(style, []).append((new_x, -new_y, ccode))
+                    style['font-stretch'] = entry.stretch
+                style = _generate_css(style)
+                if thetext == 32:
+                    thetext = 0xa0  # non-breaking space
+                spans.setdefault(style, []).append((new_x, -new_y, thetext))
 
             for style, chars in spans.items():
-                chars.sort()  # Sort by increasing x position
-                for x, y, t in chars:  # Output one tspan for each character
-                    writer.element(
-                        'tspan',
-                        chr(t),
-                        x=_short_float_fmt(x),
-                        y=_short_float_fmt(y),
-                        style=style)
+                chars.sort()
+
+                if len({y for x, y, t in chars}) == 1:  # Are all y's the same?
+                    ys = str(chars[0][1])
+                else:
+                    ys = ' '.join(str(c[1]) for c in chars)
+
+                attrib = {
+                    'style': style,
+                    'x': ' '.join(_short_float_fmt(c[0]) for c in chars),
+                    'y': ys
+                    }
+
+                writer.element(
+                    'tspan',
+                    ''.join(chr(c[2]) for c in chars),
+                    attrib=attrib)
 
             writer.end('text')
 
@@ -1351,18 +1252,21 @@ class RendererSVG(RendererBase):
 
             writer.end('g')
 
+    def draw_tex(self, gc, x, y, s, prop, angle, *, mtext=None):
+        # docstring inherited
+        self._draw_text_as_path(gc, x, y, s, prop, angle, ismath="TeX")
+
     def draw_text(self, gc, x, y, s, prop, angle, ismath=False, mtext=None):
         # docstring inherited
 
         clip_attrs = self._get_clip_attrs(gc)
-        blendmode_attr = self._get_blendmode_attr(gc)
-        if clip_attrs or blendmode_attr:
+        if clip_attrs:
             # Cannot apply clip-path directly to the text, because
             # it has a transformation
-            self.writer.start('g', **clip_attrs, **blendmode_attr)
+            self.writer.start('g', **clip_attrs)
 
         if gc.get_url() is not None:
-            self.writer.start('a', {'xlink:href': gc.get_url(), 'target': '_blank'})
+            self.writer.start('a', {'xlink:href': gc.get_url()})
 
         if mpl.rcParams['svg.fonttype'] == 'path':
             self._draw_text_as_path(gc, x, y, s, prop, angle, ismath, mtext)
@@ -1394,7 +1298,9 @@ class FigureCanvasSVG(FigureCanvasBase):
 
     fixed_dpi = 72
 
-    def print_svg(self, filename, *, bbox_inches_restore=None, metadata=None):
+    @_api.delete_parameter("3.5", "args")
+    def print_svg(self, filename, *args, bbox_inches_restore=None,
+                  metadata=None):
         """
         Parameters
         ----------
@@ -1429,8 +1335,8 @@ class FigureCanvasSVG(FigureCanvasBase):
         with cbook.open_file_cm(filename, "w", encoding="utf-8") as fh:
             if not cbook.file_requires_unicode(fh):
                 fh = codecs.getwriter('utf-8')(fh)
-            dpi = self.figure.dpi
-            self.figure.dpi = 72
+            dpi = self.figure.get_dpi()
+            self.figure.set_dpi(72)
             width, height = self.figure.get_size_inches()
             w, h = width * 72, height * 72
             renderer = MixedModeRenderer(
@@ -1440,13 +1346,13 @@ class FigureCanvasSVG(FigureCanvasBase):
             self.figure.draw(renderer)
             renderer.finalize()
 
-    def print_svgz(self, filename, **kwargs):
-        with (cbook.open_file_cm(filename, "wb") as fh,
-              gzip.GzipFile(mode='w', fileobj=fh) as gzipwriter):
+    @_api.delete_parameter("3.5", "args")
+    def print_svgz(self, filename, *args, **kwargs):
+        with cbook.open_file_cm(filename, "wb") as fh, \
+                gzip.GzipFile(mode='w', fileobj=fh) as gzipwriter:
             return self.print_svg(gzipwriter, **kwargs)
 
-    @classmethod
-    def get_default_filetype(cls):
+    def get_default_filetype(self):
         return 'svg'
 
     def draw(self):
@@ -1466,5 +1372,4 @@ svgProlog = """\
 
 @_Backend.export
 class _BackendSVG(_Backend):
-    backend_version = mpl.__version__
     FigureCanvas = FigureCanvasSVG

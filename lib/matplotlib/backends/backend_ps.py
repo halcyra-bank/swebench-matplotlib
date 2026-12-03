@@ -2,33 +2,32 @@
 A PostScript backend, which can produce both PostScript .ps and .eps.
 """
 
-import bisect
 import codecs
 import datetime
 from enum import Enum
 import functools
 from io import StringIO
-import itertools
 import logging
 import math
 import os
 import pathlib
+import re
 import shutil
-import struct
 from tempfile import TemporaryDirectory
-import textwrap
 import time
 
-import fontTools
 import numpy as np
 
 import matplotlib as mpl
 from matplotlib import _api, cbook, _path, _text_helpers
+from matplotlib._afm import AFM
 from matplotlib.backend_bases import (
-    _Backend, FigureCanvasBase, FigureManagerBase, GraphicsContextBase, RendererBase)
+    _Backend, FigureCanvasBase, FigureManagerBase, GraphicsContextBase,
+    RendererBase)
 from matplotlib.cbook import is_writable_file_like, file_requires_unicode
 from matplotlib.font_manager import get_font
-from matplotlib.ft2font import LoadFlags
+from matplotlib.ft2font import LOAD_NO_HINTING, LOAD_NO_SCALE, FT2Font
+from matplotlib._ttconv import convert_ttf_to_ps
 from matplotlib._mathtext_data import uni2type1
 from matplotlib.path import Path
 from matplotlib.texmanager import TexManager
@@ -36,9 +35,18 @@ from matplotlib.transforms import Affine2D
 from matplotlib.backends.backend_mixed import MixedModeRenderer
 from . import _backend_pdf_ps
 
-
 _log = logging.getLogger(__name__)
+
+backend_version = 'Level II'
 debugPS = False
+
+
+class PsBackendHelper:
+    def __init__(self):
+        self._cached = {}
+
+
+ps_backend_helper = PsBackendHelper()
 
 
 papersize = {'letter': (8.5, 11),
@@ -68,8 +76,35 @@ papersize = {'letter': (8.5, 11),
              'b10': (1.26, 1.76)}
 
 
-def _nums_to_str(*args, sep=" "):
-    return sep.join(f"{arg:1.3f}".rstrip("0").rstrip(".") for arg in args)
+def _get_papertype(w, h):
+    for key, (pw, ph) in sorted(papersize.items(), reverse=True):
+        if key.startswith('l'):
+            continue
+        if w < pw and h < ph:
+            return key
+    return 'a0'
+
+
+def _nums_to_str(*args):
+    return " ".join(f"{arg:1.3f}".rstrip("0").rstrip(".") for arg in args)
+
+
+@_api.deprecated("3.6", alternative="Vendor the code")
+def quote_ps_string(s):
+    return _quote_ps_string(s)
+
+
+def _quote_ps_string(s):
+    """
+    Quote dangerous characters of S for use in a PostScript string constant.
+    """
+    s = s.replace(b"\\", b"\\\\")
+    s = s.replace(b"(", b"\\(")
+    s = s.replace(b")", b"\\)")
+    s = s.replace(b"'", b"\\251")
+    s = s.replace(b"`", b"\\301")
+    s = re.sub(br"[^ -~\n]", lambda x: br"\%03o" % ord(x.group()), s)
+    return s.decode('ascii')
 
 
 def _move_path_to_path_or_stream(src, dst):
@@ -79,7 +114,7 @@ def _move_path_to_path_or_stream(src, dst):
     If *dst* is a path, the metadata of *src* are *not* copied.
     """
     if is_writable_file_like(dst):
-        fh = (open(src, encoding='latin-1')
+        fh = (open(src, 'r', encoding='latin-1')
               if file_requires_unicode(dst)
               else open(src, 'rb'))
         with fh:
@@ -88,18 +123,16 @@ def _move_path_to_path_or_stream(src, dst):
         shutil.move(src, dst, copy_function=shutil.copyfile)
 
 
-def _font_to_ps_type3(font_path, subset_index, glyph_indices):
+def _font_to_ps_type3(font_path, chars):
     """
-    Subset *glyphs_indices* from the font at *font_path* into a Type 3 font.
+    Subset *chars* from the font at *font_path* into a Type 3 font.
 
     Parameters
     ----------
-    font_path : FontPath
+    font_path : path-like
         Path to the font to be subsetted.
-    subset_index : int
-        The subset of the above font being created.
-    glyph_indices : set[int]
-        The glyphs to include in the subsetted font.
+    chars : str
+        The characters to include in the subsetted font.
 
     Returns
     -------
@@ -107,13 +140,14 @@ def _font_to_ps_type3(font_path, subset_index, glyph_indices):
         The string representation of a Type 3 font, which can be included
         verbatim into a PostScript file.
     """
-    font = get_font(font_path)
+    font = get_font(font_path, hinting_factor=1)
+    glyph_ids = [font.get_char_index(c) for c in chars]
 
     preamble = """\
 %!PS-Adobe-3.0 Resource-Font
 %%Creator: Converted from TrueType to Type 3 by Matplotlib.
 10 dict begin
-/FontName /{font_name}-{subset} def
+/FontName /{font_name} def
 /PaintType 0 def
 /FontMatrix [{inv_units_per_em} 0 0 {inv_units_per_em} 0 0] def
 /FontBBox [{bbox}] def
@@ -121,12 +155,12 @@ def _font_to_ps_type3(font_path, subset_index, glyph_indices):
 /Encoding [{encoding}] def
 /CharStrings {num_glyphs} dict dup begin
 /.notdef 0 def
-""".format(font_name=font.postscript_name, subset=subset_index,
+""".format(font_name=font.postscript_name,
            inv_units_per_em=1 / font.units_per_EM,
            bbox=" ".join(map(str, font.bbox)),
-           encoding=" ".join(f"/{font.get_glyph_name(glyph_index)}"
-                             for glyph_index in glyph_indices),
-           num_glyphs=len(glyph_indices) + 1)
+           encoding=" ".join("/{}".format(font.get_glyph_name(glyph_id))
+                             for glyph_id in glyph_ids),
+           num_glyphs=len(glyph_ids) + 1)
     postamble = """
 end readonly def
 
@@ -147,12 +181,12 @@ FontName currentdict end definefont pop
 """
 
     entries = []
-    for glyph_index in glyph_indices:
-        g = font.load_glyph(glyph_index, LoadFlags.NO_SCALE)
+    for glyph_id in glyph_ids:
+        g = font.load_glyph(glyph_id, LOAD_NO_SCALE)
         v, c = font.get_path()
         entries.append(
             "/%(name)s{%(bbox)s sc\n" % {
-                "name": font.get_glyph_name(glyph_index),
+                "name": font.get_glyph_name(glyph_id),
                 "bbox": " ".join(map(str, [g.horiAdvance, 0, *g.bbox])),
             }
             + _path.convert_to_string(
@@ -170,215 +204,42 @@ FontName currentdict end definefont pop
     return preamble + "\n".join(entries) + postamble
 
 
-def _font_to_ps_type42(font_path, subset_index, glyph_indices, fh):
+def _font_to_ps_type42(font_path, chars, fh):
     """
-    Subset *glyph_indices* from the font at *font_path* into a Type 42 font at *fh*.
+    Subset *chars* from the font at *font_path* into a Type 42 font at *fh*.
 
     Parameters
     ----------
-    font_path : FontPath
+    font_path : path-like
         Path to the font to be subsetted.
-    subset_index : int
-        The subset of the above font being created.
-    glyph_indices : set[int]
-        The glyphs to include in the subsetted font.
+    chars : str
+        The characters to include in the subsetted font.
     fh : file-like
         Where to write the font.
     """
-    _log.debug("SUBSET %s:%d characters: %s", font_path, subset_index, glyph_indices)
+    subset_str = ''.join(chr(c) for c in chars)
+    _log.debug("SUBSET %s characters: %s", font_path, subset_str)
     try:
-        with (fontTools.ttLib.TTFont(font_path.path,
-                                     fontNumber=font_path.face_index) as font,
-              _backend_pdf_ps.get_glyphs_subset(font_path, glyph_indices) as subset):
-            new_font = subset.font
-            fontdata = _backend_pdf_ps.font_as_file(new_font).getvalue()
-            _log.debug(
-                "SUBSET %s:%d %d -> %d", font_path, subset_index,
-                os.stat(font_path).st_size, len(fontdata)
-            )
-            fh.write(_serialize_type42(font, subset_index, new_font, fontdata))
+        fontdata = _backend_pdf_ps.get_glyphs_subset(font_path, subset_str)
+        _log.debug("SUBSET %s %d -> %d", font_path, os.stat(font_path).st_size,
+                   fontdata.getbuffer().nbytes)
+
+        # Give ttconv a subsetted font along with updated glyph_ids.
+        font = FT2Font(fontdata)
+        glyph_ids = [font.get_char_index(c) for c in chars]
+        with TemporaryDirectory() as tmpdir:
+            tmpfile = os.path.join(tmpdir, "tmp.ttf")
+
+            with open(tmpfile, 'wb') as tmp:
+                tmp.write(fontdata.getvalue())
+
+            # TODO: allow convert_ttf_to_ps to input file objects (BytesIO)
+            convert_ttf_to_ps(os.fsencode(tmpfile), fh, 42, glyph_ids)
     except RuntimeError:
         _log.warning(
-            "The PostScript backend does not currently support the selected font (%s).",
-            font_path)
+            "The PostScript backend does not currently "
+            "support the selected font.")
         raise
-
-
-def _serialize_type42(font, subset_index, subset, fontdata):
-    """
-    Output a PostScript Type-42 format representation of font
-
-    Parameters
-    ----------
-    font : fontTools.ttLib.ttFont.TTFont
-        The original font object
-    subset_index : int
-        The subset of the above font to be created.
-    subset : fontTools.ttLib.ttFont.TTFont
-        The subset font object
-    fontdata : bytes
-        The raw font data in TTF format
-
-    Returns
-    -------
-    str
-        The Type-42 formatted font
-    """
-    version, breakpoints = _version_and_breakpoints(font.get('loca'), fontdata)
-    post = font['post']
-    name = font['name']
-    chars = _generate_charstrings(subset)
-    sfnts = _generate_sfnts(fontdata, subset, breakpoints)
-    return textwrap.dedent(f"""
-        %%!PS-TrueTypeFont-{version[0]}.{version[1]}-{font['head'].fontRevision:.7f}
-        10 dict begin
-        /FontType 42 def
-        /FontMatrix [1 0 0 1 0 0] def
-        /FontName /{name.getDebugName(6)}-{subset_index} def
-        /FontInfo 7 dict dup begin
-        /FullName ({name.getDebugName(4)}) def
-        /FamilyName ({name.getDebugName(1)}) def
-        /Version ({name.getDebugName(5)}) def
-        /ItalicAngle {post.italicAngle} def
-        /isFixedPitch {'true' if post.isFixedPitch else 'false'} def
-        /UnderlinePosition {post.underlinePosition} def
-        /UnderlineThickness {post.underlineThickness} def
-        end readonly def
-        /Encoding StandardEncoding def
-        /FontBBox [{_nums_to_str(*_bounds(font))}] def
-        /PaintType 0 def
-        /CIDMap 0 def
-        {chars}
-        {sfnts}
-        FontName currentdict end definefont pop
-        """)
-
-
-def _version_and_breakpoints(loca, fontdata):
-    """
-    Read the version number of the font and determine sfnts breakpoints.
-
-    When a TrueType font file is written as a Type 42 font, it has to be
-    broken into substrings of at most 65535 bytes. These substrings must
-    begin at font table boundaries or glyph boundaries in the glyf table.
-    This function determines all possible breakpoints and it is the caller's
-    responsibility to do the splitting.
-
-    Helper function for _font_to_ps_type42.
-
-    Parameters
-    ----------
-    loca : fontTools.ttLib._l_o_c_a.table__l_o_c_a or None
-        The loca table of the font if available
-    fontdata : bytes
-        The raw data of the font
-
-    Returns
-    -------
-    version : tuple[int, int]
-        A 2-tuple of the major version number and minor version number.
-    breakpoints : list[int]
-        The breakpoints is a sorted list of offsets into fontdata; if loca is not
-        available, just the table boundaries.
-    """
-    v1, v2, numTables = struct.unpack('>3h', fontdata[:6])
-    version = (v1, v2)
-
-    tables = {}
-    for i in range(numTables):
-        tag, _, offset, _ = struct.unpack('>4sIII', fontdata[12 + i*16:12 + (i+1)*16])
-        tables[tag.decode('ascii')] = offset
-    if loca is not None:
-        glyf_breakpoints = {tables['glyf'] + offset for offset in loca.locations[:-1]}
-    else:
-        glyf_breakpoints = set()
-    breakpoints = sorted({*tables.values(), *glyf_breakpoints, len(fontdata)})
-
-    return version, breakpoints
-
-
-def _bounds(font):
-    """
-    Compute the font bounding box, as if all glyphs were written
-    at the same start position.
-
-    Helper function for _font_to_ps_type42.
-
-    Parameters
-    ----------
-    font : fontTools.ttLib.ttFont.TTFont
-        The font
-
-    Returns
-    -------
-    tuple
-        (xMin, yMin, xMax, yMax) of the combined bounding box
-        of all the glyphs in the font
-    """
-    gs = font.getGlyphSet(False)
-    pen = fontTools.pens.boundsPen.BoundsPen(gs)
-    for name in gs.keys():
-        gs[name].draw(pen)
-    return pen.bounds or (0, 0, 0, 0)
-
-
-def _generate_charstrings(font):
-    """
-    Transform font glyphs into CharStrings
-
-    Helper function for _font_to_ps_type42.
-
-    Parameters
-    ----------
-    font : fontTools.ttLib.ttFont.TTFont
-        The font
-
-    Returns
-    -------
-    str
-        A definition of the CharStrings dictionary in PostScript
-    """
-    go = font.getGlyphOrder()
-    s = f'/CharStrings {len(go)} dict dup begin\n'
-    for i, name in enumerate(go):
-        s += f'/{name} {i} def\n'
-    s += 'end readonly def'
-    return s
-
-
-def _generate_sfnts(fontdata, font, breakpoints):
-    """
-    Transform font data into PostScript sfnts format.
-
-    Helper function for _font_to_ps_type42.
-
-    Parameters
-    ----------
-    fontdata : bytes
-        The raw data of the font
-    font : fontTools.ttLib.ttFont.TTFont
-        The fontTools font object
-    breakpoints : list
-        Sorted offsets of possible breakpoints
-
-    Returns
-    -------
-    str
-        The sfnts array for the font definition, consisting
-        of hex-encoded strings in PostScript format
-    """
-    s = '/sfnts['
-    pos = 0
-    while pos < len(fontdata):
-        i = bisect.bisect_left(breakpoints, pos + 65534)
-        newpos = breakpoints[i-1]
-        if newpos <= pos:
-            # have to accept a larger string
-            newpos = breakpoints[-1]
-        s += f'<{fontdata[pos:newpos].hex()}00>'  # Always NUL terminate.
-        pos = newpos
-    s += ']def'
-    return '\n'.join(s[i:i+100] for i in range(0, len(s), 100))
 
 
 def _log_if_debug_on(meth):
@@ -407,7 +268,7 @@ class RendererPS(_backend_pdf_ps.RendererPDFPSBase):
     def __init__(self, width, height, pswriter, imagedpi=72):
         # Although postscript itself is dpi independent, we need to inform the
         # image code about a requested dpi to generate high resolution images
-        # and then scale them before embedding them.
+        # and them scale them before embedding them.
         super().__init__(width, height)
         self._pswriter = pswriter
         if mpl.rcParams['text.usetex']:
@@ -428,12 +289,8 @@ class RendererPS(_backend_pdf_ps.RendererPDFPSBase):
         self._clip_paths = {}
         self._path_collection_id = 0
 
-        self._character_tracker = _backend_pdf_ps.CharacterTracker(
-            _backend_pdf_ps._FONT_MAX_GLYPH.get(mpl.rcParams['ps.fonttype'], 0))
-        self._logwarn_once = functools.cache(_log.warning)
-
-    def new_gc(self):
-        return GraphicsContextPS()
+        self._character_tracker = _backend_pdf_ps.CharacterTracker()
+        self._logwarn_once = functools.lru_cache(None)(_log.warning)
 
     def _is_transparent(self, rgb_or_rgba):
         if rgb_or_rgba is None:
@@ -451,16 +308,16 @@ class RendererPS(_backend_pdf_ps.RendererPDFPSBase):
 
     def set_color(self, r, g, b, store=True):
         if (r, g, b) != self.color:
-            self._pswriter.write(f"{_nums_to_str(r)} setgray\n"
+            self._pswriter.write(f"{r:1.3f} setgray\n"
                                  if r == g == b else
-                                 f"{_nums_to_str(r, g, b)} setrgbcolor\n")
+                                 f"{r:1.3f} {g:1.3f} {b:1.3f} setrgbcolor\n")
             if store:
                 self.color = (r, g, b)
 
     def set_linewidth(self, linewidth, store=True):
         linewidth = float(linewidth)
         if linewidth != self.linewidth:
-            self._pswriter.write(f"{_nums_to_str(linewidth)} setlinewidth\n")
+            self._pswriter.write("%1.3f setlinewidth\n" % linewidth)
             if store:
                 self.linewidth = linewidth
 
@@ -496,7 +353,8 @@ class RendererPS(_backend_pdf_ps.RendererPDFPSBase):
             if np.array_equal(seq, oldseq) and oldo == offset:
                 return
 
-        self._pswriter.write(f"[{_nums_to_str(*seq)}] {_nums_to_str(offset)} setdash\n"
+        self._pswriter.write(f"[{_nums_to_str(*seq)}]"
+                             f" {_nums_to_str(offset)} setdash\n"
                              if seq is not None and len(seq) else
                              "[] 0 setdash\n")
         if store:
@@ -509,11 +367,12 @@ class RendererPS(_backend_pdf_ps.RendererPDFPSBase):
                 self.fontname = fontname
                 self.fontsize = fontsize
 
-    def create_hatch(self, hatch, linewidth):
+    def create_hatch(self, hatch):
         sidelen = 72
         if hatch in self._hatches:
             return self._hatches[hatch]
         name = 'H%d' % len(self._hatches)
+        linewidth = mpl.rcParams['hatch.linewidth']
         pageheight = self.height * 72
         self._pswriter.write(f"""\
   << /PatternType 1
@@ -526,7 +385,8 @@ class RendererPS(_backend_pdf_ps.RendererPDFPSBase):
      /PaintProc {{
         pop
         {linewidth:g} setlinewidth
-{self._convert_path(Path.hatch(hatch), Affine2D().scale(sidelen), simplify=False)}
+{self._convert_path(
+    Path.hatch(hatch), Affine2D().scale(sidelen), simplify=False)}
         gsave
         fill
         grestore
@@ -562,7 +422,7 @@ class RendererPS(_backend_pdf_ps.RendererPDFPSBase):
         clip = []
         rect = gc.get_clip_rectangle()
         if rect is not None:
-            clip.append(f"{_nums_to_str(*rect.p0, *rect.size)} rectclip\n")
+            clip.append("%s clipbox\n" % _nums_to_str(*rect.size, *rect.p0))
         path, trf = gc.get_clip_path()
         if path is not None:
             key = (path, id(trf))
@@ -587,7 +447,17 @@ newpath
         h, w = im.shape[:2]
         imagecmd = "false 3 colorimage"
         data = im[::-1, :, :3]  # Vertically flipped rgb values.
-        hexdata = data.tobytes().hex("\n", -64)  # Linewrap to 128 chars.
+        # data.tobytes().hex() has no spaces, so can be linewrapped by simply
+        # splitting data every nchars. It's equivalent to textwrap.fill only
+        # much faster.
+        nchars = 128
+        data = data.tobytes().hex()
+        hexlines = "\n".join(
+            [
+                data[n * nchars:(n + 1) * nchars]
+                for n in range(math.ceil(len(data) / nchars))
+            ]
+        )
 
         if transform is None:
             matrix = "1 0 0 1 0 0"
@@ -609,7 +479,7 @@ gsave
 {{
 currentfile DataString readhexstring pop
 }} bind {imagecmd}
-{hexdata}
+{hexlines}
 grestore
 """)
 
@@ -629,9 +499,9 @@ grestore
         ps_color = (
             None
             if self._is_transparent(rgbFace)
-            else f'{_nums_to_str(rgbFace[0])} setgray'
+            else '%1.3f setgray' % rgbFace[0]
             if rgbFace[0] == rgbFace[1] == rgbFace[2]
-            else f'{_nums_to_str(*rgbFace[:3])} setrgbcolor')
+            else '%1.3f %1.3f %1.3f setrgbcolor' % rgbFace[:3])
 
         # construct the generic marker command:
 
@@ -669,18 +539,16 @@ grestore
                 simplify=False):
             if len(vertices):
                 x, y = vertices[-2:]
-                ps_cmd.append(f"{x:g} {y:g} o")
+                ps_cmd.append("%g %g o" % (x, y))
 
         ps = '\n'.join(ps_cmd)
         self._draw_ps(ps, gc, rgbFace, fill=False, stroke=False)
 
     @_log_if_debug_on
     def draw_path_collection(self, gc, master_transform, paths, all_transforms,
-                             offsets, offset_trans, facecolors, edgecolors,
+                             offsets, offsetTrans, facecolors, edgecolors,
                              linewidths, linestyles, antialiaseds, urls,
-                             offset_position, *, hatchcolors=None):
-        if hatchcolors is None:
-            hatchcolors = []
+                             offset_position):
         # Is the optimization worth it? Rough calculation:
         # cost of emitting a path in-line is
         #     (len_path + 2) * uses_per_path
@@ -694,9 +562,9 @@ grestore
         if not should_do_optimization:
             return RendererBase.draw_path_collection(
                 self, gc, master_transform, paths, all_transforms,
-                offsets, offset_trans, facecolors, edgecolors,
+                offsets, offsetTrans, facecolors, edgecolors,
                 linewidths, linestyles, antialiaseds, urls,
-                offset_position, hatchcolors=hatchcolors)
+                offset_position)
 
         path_codes = []
         for i, (path, transform) in enumerate(self._iter_collection_raw_paths(
@@ -713,10 +581,10 @@ translate
             path_codes.append(name)
 
         for xo, yo, path_id, gc0, rgbFace in self._iter_collection(
-                gc, path_codes, offsets, offset_trans,
-                facecolors, edgecolors, linewidths, linestyles,
-                antialiaseds, urls, offset_position, hatchcolors=hatchcolors):
-            ps = f"{xo:g} {yo:g} {path_id}"
+                gc, master_transform, all_transforms, path_codes, offsets,
+                offsetTrans, facecolors, edgecolors, linewidths, linestyles,
+                antialiaseds, urls, offset_position):
+            ps = "%g %g %s" % (xo, yo, path_id)
             self._draw_ps(ps, gc0, rgbFace)
 
         self._path_collection_id += 1
@@ -739,17 +607,15 @@ translate
         w, h, bl = self.get_text_width_height_descent(s, prop, ismath="TeX")
         fontsize = prop.get_size_in_points()
         thetext = 'psmarker%d' % self.textcnt
-        color = _nums_to_str(*gc.get_rgb()[:3], sep=',')
+        color = '%1.3f,%1.3f,%1.3f' % gc.get_rgb()[:3]
         fontcmd = {'sans-serif': r'{\sffamily %s}',
                    'monospace': r'{\ttfamily %s}'}.get(
                        mpl.rcParams['font.family'][0], r'{\rmfamily %s}')
         s = fontcmd % s
         tex = r'\color[rgb]{%s} %s' % (color, s)
 
-        # Stick to bottom-left alignment, so subtract descent from the text-normal
-        # direction since text is normally positioned by its baseline.
-        rangle = np.radians(angle + 90)
-        pos = _nums_to_str(x - bl * np.cos(rangle), y - bl * np.sin(rangle))
+        # Stick to the bottom alignment.
+        pos = _nums_to_str(x, y-bl)
         self.psfrag.append(
             r'\psfrag{%s}[bl][bl][1][%f]{\fontsize{%f}{%f}%s}' % (
                 thetext, angle, fontsize, fontsize*1.25, tex))
@@ -776,52 +642,40 @@ grestore
         if ismath:
             return self.draw_mathtext(gc, x, y, s, prop, angle)
 
-        stream = []  # list of (ps_name, x, y, char_name)
-
         if mpl.rcParams['ps.useafm']:
             font = self._get_font_afm(prop)
-            ps_name = font.postscript_name.encode("ascii", "replace").decode("ascii")
             scale = 0.001 * prop.get_size_in_points()
+
             thisx = 0
-            last_name = ''  # kerns returns 0 for ''.
+            last_name = None  # kerns returns 0 for None.
+            xs_names = []
             for c in s:
                 name = uni2type1.get(ord(c), f"uni{ord(c):04X}")
                 try:
                     width = font.get_width_from_char_name(name)
                 except KeyError:
                     name = 'question'
-                    width = font.get_width_char(ord('?'))
+                    width = font.get_width_char('?')
                 kern = font.get_kern_dist_from_name(last_name, name)
                 last_name = name
                 thisx += kern * scale
-                stream.append((ps_name, thisx, 0, name))
+                xs_names.append((thisx, name))
                 thisx += width * scale
 
         else:
-            if mtext is not None:
-                features = mtext.get_fontfeatures()
-                language = mtext.get_language()
-            else:
-                features = language = None
             font = self._get_font_ttf(prop)
-            for item in _text_helpers.layout(s, font, features=features,
-                                             language=language):
-                # NOTE: We ignore the character code in the subset, because PS uses the
-                # glyph name to write text. The subset is only used to ensure that each
-                # one does not overflow format limits.
-                subset, _ = self._character_tracker.track_glyph(
-                    item.ft_object, item.char, item.glyph_index)
-                ps_name = (item.ft_object.postscript_name
-                           .encode("ascii", "replace").decode("ascii"))
-                glyph_name = item.ft_object.get_glyph_name(item.glyph_index)
-                stream.append((f'{ps_name}-{subset}', item.x, item.y, glyph_name))
-        self.set_color(*gc.get_rgb())
+            font.set_text(s, 0, flags=LOAD_NO_HINTING)
+            self._character_tracker.track(font, s)
+            xs_names = [(item.x, font.get_glyph_name(item.glyph_idx))
+                        for item in _text_helpers.layout(s, font)]
 
-        for ps_name, group in itertools.groupby(stream, lambda entry: entry[0]):
-            self.set_font(ps_name, prop.get_size_in_points(), False)
-            thetext = "\n".join(f"{x:g} {y:g} m /{name:s} glyphshow"
-                                for _, x, y, name in group)
-            self._pswriter.write(f"""\
+        self.set_color(*gc.get_rgb())
+        ps_name = (font.postscript_name
+                   .encode("ascii", "replace").decode("ascii"))
+        self.set_font(ps_name, prop.get_size_in_points())
+        thetext = "\n".join(f"{x:g} 0 m /{name:s} glyphshow"
+                            for x, name in xs_names)
+        self._pswriter.write(f"""\
 gsave
 {self._get_clip_cmd(gc)}
 {x:g} {y:g} translate
@@ -841,17 +695,15 @@ grestore
             f"{x:g} {y:g} translate\n"
             f"{angle:g} rotate\n")
         lastfont = None
-        for font, fontsize, ccode, glyph_index, ox, oy in glyphs:
-            # NOTE: We ignore the character code in the subset, because PS uses the
-            # glyph name to write text. The subset is only used to ensure that each one
-            # does not overflow format limits.
-            subset, _ = self._character_tracker.track_glyph(
-                font, ccode, glyph_index)
-            if (font.postscript_name, subset, fontsize) != lastfont:
-                lastfont = font.postscript_name, subset, fontsize
+        for font, fontsize, num, ox, oy in glyphs:
+            self._character_tracker.track_glyph(font, num)
+            if (font.postscript_name, fontsize) != lastfont:
+                lastfont = font.postscript_name, fontsize
                 self._pswriter.write(
-                    f"/{font.postscript_name}-{subset} {fontsize} selectfont\n")
-            glyph_name = font.get_glyph_name(glyph_index)
+                    f"/{font.postscript_name} {fontsize} selectfont\n")
+            glyph_name = (
+                font.get_name_char(chr(num)) if isinstance(font, AFM) else
+                font.get_glyph_name(font.get_char_index(num)))
             self._pswriter.write(
                 f"{ox:g} {oy:g} moveto\n"
                 f"/{glyph_name} glyphshow\n")
@@ -860,10 +712,13 @@ grestore
         self._pswriter.write("grestore\n")
 
     @_log_if_debug_on
+    def draw_gouraud_triangle(self, gc, points, colors, trans):
+        self.draw_gouraud_triangles(gc, points.reshape((1, 3, 2)),
+                                    colors.reshape((1, 3, 4)), trans)
+
+    @_log_if_debug_on
     def draw_gouraud_triangles(self, gc, points, colors, trans):
         assert len(points) == len(colors)
-        if len(points) == 0:
-            return
         assert points.ndim == 3
         assert points.shape[1] == 3
         assert points.shape[2] == 2
@@ -882,13 +737,13 @@ grestore
         xmin, ymin = points_min
         xmax, ymax = points_max
 
-        data = np.empty(
+        streamarr = np.empty(
             shape[0] * shape[1],
             dtype=[('flags', 'u1'), ('points', '2>u4'), ('colors', '3u1')])
-        data['flags'] = 0
-        data['points'] = (flat_points - points_min) * factor
-        data['colors'] = flat_colors[:, :3] * 255.0
-        hexdata = data.tobytes().hex("\n", -64)  # Linewrap to 128 chars.
+        streamarr['flags'] = 0
+        streamarr['points'] = (flat_points - points_min) * factor
+        streamarr['colors'] = flat_colors[:, :3] * 255.0
+        stream = _quote_ps_string(streamarr.tobytes())
 
         self._pswriter.write(f"""\
 gsave
@@ -899,9 +754,7 @@ gsave
    /BitsPerFlag 8
    /AntiAlias true
    /Decode [ {xmin:g} {xmax:g} {ymin:g} {ymax:g} 0 1 0 1 0 1 ]
-   /DataSource <
-{hexdata}
->
+   /DataSource ({stream})
 >>
 shfill
 grestore
@@ -924,7 +777,6 @@ grestore
         if self._is_transparent(rgbFace):
             fill = False
         hatch = gc.get_hatch()
-        fill_op = "eofill" if gc.get_fill_rule() == "evenodd" else "fill"
 
         if mightstroke:
             self.set_linewidth(gc.get_linewidth())
@@ -944,28 +796,20 @@ grestore
             if stroke or hatch:
                 write("gsave\n")
             self.set_color(*rgbFace[:3], store=False)
-            write(f"{fill_op}\n")
+            write("fill\n")
             if stroke or hatch:
                 write("grestore\n")
 
         if hatch:
-            hatch_name = self.create_hatch(hatch, gc.get_hatch_linewidth())
+            hatch_name = self.create_hatch(hatch)
             write("gsave\n")
-            write(_nums_to_str(*gc.get_hatch_color()[:3]))
-            write(f" {hatch_name} setpattern {fill_op} grestore\n")
+            write("%f %f %f " % gc.get_hatch_color()[:3])
+            write("%s setpattern fill grestore\n" % hatch_name)
 
         if stroke:
             write("stroke\n")
 
         write("grestore\n")
-
-
-class GraphicsContextPS(GraphicsContextBase):
-    def set_blend_mode(self, blend_mode):
-        if blend_mode != "normal":
-            _log.warning("The PS backend does not support blend modes other than the "
-                         "'normal' blend mode, so falling back to 'normal' blend mode.")
-        super().set_blend_mode("normal")
 
 
 class _Orientation(Enum):
@@ -980,17 +824,17 @@ class FigureCanvasPS(FigureCanvasBase):
     filetypes = {'ps': 'Postscript',
                  'eps': 'Encapsulated Postscript'}
 
-    @classmethod
-    def get_default_filetype(cls):
+    def get_default_filetype(self):
         return 'ps'
 
+    @_api.delete_parameter("3.5", "args")
     def _print_ps(
-            self, fmt, outfile, *,
+            self, fmt, outfile, *args,
             metadata=None, papertype=None, orientation='portrait',
-            bbox_inches_restore=None, **kwargs):
+            **kwargs):
 
-        dpi = self.figure.dpi
-        self.figure.dpi = 72  # Override the dpi kwarg
+        dpi = self.figure.get_dpi()
+        self.figure.set_dpi(72)  # Override the dpi kwarg
 
         dsc_comments = {}
         if isinstance(outfile, (str, os.PathLike)):
@@ -1003,9 +847,8 @@ class FigureCanvasPS(FigureCanvasBase):
         # See https://reproducible-builds.org/specs/source-date-epoch/
         source_date_epoch = os.getenv("SOURCE_DATE_EPOCH")
         dsc_comments["CreationDate"] = (
-            datetime.datetime.fromtimestamp(
-                int(source_date_epoch),
-                datetime.timezone.utc).strftime("%a %b %d %H:%M:%S %Y")
+            datetime.datetime.utcfromtimestamp(
+                int(source_date_epoch)).strftime("%a %b %d %H:%M:%S %Y")
             if source_date_epoch
             else time.ctime())
         dsc_comments = "\n".join(
@@ -1014,17 +857,16 @@ class FigureCanvasPS(FigureCanvasBase):
         if papertype is None:
             papertype = mpl.rcParams['ps.papersize']
         papertype = papertype.lower()
-        _api.check_in_list(['figure', *papersize], papertype=papertype)
+        _api.check_in_list(['auto', *papersize], papertype=papertype)
 
-        orientation = _api.getitem_checked(
+        orientation = _api.check_getitem(
             _Orientation, orientation=orientation.lower())
 
         printer = (self._print_figure_tex
                    if mpl.rcParams['text.usetex'] else
                    self._print_figure)
         printer(fmt, outfile, dpi=dpi, dsc_comments=dsc_comments,
-                orientation=orientation, papertype=papertype,
-                bbox_inches_restore=bbox_inches_restore, **kwargs)
+                orientation=orientation, papertype=papertype, **kwargs)
 
     def _print_figure(
             self, fmt, outfile, *,
@@ -1034,7 +876,7 @@ class FigureCanvasPS(FigureCanvasBase):
         Render the figure to a filesystem path or a file-like object.
 
         Parameters are as for `.print_figure`, except that *dsc_comments* is a
-        string containing Document Structuring Convention comments,
+        all string containing Document Structuring Convention comments,
         generated from the *metadata* parameter to `.print_figure`.
         """
         is_eps = fmt == 'eps'
@@ -1044,11 +886,19 @@ class FigureCanvasPS(FigureCanvasBase):
 
         # find the appropriate papertype
         width, height = self.figure.get_size_inches()
-        if is_eps or papertype == 'figure':
-            paper_width, paper_height = width, height
-        else:
-            paper_width, paper_height = orientation.swap_if_landscape(
-                papersize[papertype])
+        if papertype == 'auto':
+            papertype = _get_papertype(
+                *orientation.swap_if_landscape((width, height)))
+        paper_width, paper_height = orientation.swap_if_landscape(
+            papersize[papertype])
+
+        if mpl.rcParams['ps.usedistiller']:
+            # distillers improperly clip eps files if pagesize is too small
+            if width > paper_width or height > paper_height:
+                papertype = _get_papertype(
+                    *orientation.swap_if_landscape((width, height)))
+                paper_width, paper_height = orientation.swap_if_landscape(
+                    papersize[papertype])
 
         # center the figure on the paper
         xo = 72 * 0.5 * (paper_width - width)
@@ -1080,35 +930,37 @@ class FigureCanvasPS(FigureCanvasBase):
             if is_eps:
                 print("%!PS-Adobe-3.0 EPSF-3.0", file=fh)
             else:
-                print("%!PS-Adobe-3.0", file=fh)
-                if papertype != 'figure':
-                    print(f"%%DocumentPaperSizes: {papertype}", file=fh)
-                print("%%Pages: 1", file=fh)
-            print(f"%%LanguageLevel: 3\n"
-                  f"{dsc_comments}\n"
+                print(f"%!PS-Adobe-3.0\n"
+                      f"%%DocumentPaperSizes: {papertype}\n"
+                      f"%%Pages: 1\n",
+                      end="", file=fh)
+            print(f"{dsc_comments}\n"
                   f"%%Orientation: {orientation.name}\n"
-                  f"{_get_bbox_header(bbox)}\n"
+                  f"{get_bbox_header(bbox)[0]}\n"
                   f"%%EndComments\n",
                   end="", file=fh)
 
-            Ndict = len(_psDefs)
+            Ndict = len(psDefs)
             print("%%BeginProlog", file=fh)
             if not mpl.rcParams['ps.useafm']:
-                Ndict += sum(map(len, ps_renderer._character_tracker.used.values()))
+                Ndict += len(ps_renderer._character_tracker.used)
             print("/mpldict %d dict def" % Ndict, file=fh)
             print("mpldict begin", file=fh)
-            print("\n".join(_psDefs), file=fh)
+            print("\n".join(psDefs), file=fh)
             if not mpl.rcParams['ps.useafm']:
-                for font, subsets in ps_renderer._character_tracker.used.items():
-                    for subset, charmap in enumerate(subsets):
-                        if not charmap:
-                            continue
-                        fonttype = mpl.rcParams['ps.fonttype']
-                        fh.flush()
-                        if fonttype == 3:
-                            fh.write(_font_to_ps_type3(font, subset, charmap.values()))
-                        else:  # Type 42 only.
-                            _font_to_ps_type42(font, subset, charmap.values(), fh)
+                for font_path, chars \
+                        in ps_renderer._character_tracker.used.items():
+                    if not chars:
+                        continue
+                    fonttype = mpl.rcParams['ps.fonttype']
+                    # Can't use more than 255 chars from a single Type 3 font.
+                    if len(chars) > 255:
+                        fonttype = 42
+                    fh.flush()
+                    if fonttype == 3:
+                        fh.write(_font_to_ps_type3(font_path, chars))
+                    else:  # Type 42 only.
+                        _font_to_ps_type42(font_path, chars, fh)
             print("end", file=fh)
             print("%%EndProlog", file=fh)
 
@@ -1119,7 +971,8 @@ class FigureCanvasPS(FigureCanvasBase):
             print("%s translate" % _nums_to_str(xo, yo), file=fh)
             if rotation:
                 print("%d rotate" % rotation, file=fh)
-            print(f"0 0 {_nums_to_str(width*72, height*72)} rectclip", file=fh)
+            print("%s clipbox" % _nums_to_str(width*72, height*72, 0, 0),
+                  file=fh)
 
             # write the figure
             print(self._pswriter.getvalue(), file=fh)
@@ -1191,19 +1044,18 @@ class FigureCanvasPS(FigureCanvasBase):
             tmppath.write_text(
                 f"""\
 %!PS-Adobe-3.0 EPSF-3.0
-%%LanguageLevel: 3
 {dsc_comments}
-{_get_bbox_header(bbox)}
+{get_bbox_header(bbox)[0]}
 %%EndComments
 %%BeginProlog
-/mpldict {len(_psDefs)} dict def
+/mpldict {len(psDefs)} dict def
 mpldict begin
-{"".join(_psDefs)}
+{"".join(psDefs)}
 end
 %%EndProlog
 mpldict begin
 {_nums_to_str(xo, yo)} translate
-0 0 {_nums_to_str(width*72, height*72)} rectclip
+{_nums_to_str(width*72, height*72)} 0 0 clipbox
 {self._pswriter.getvalue()}
 end
 showpage
@@ -1217,10 +1069,12 @@ showpage
             # set the paper size to the figure size if is_eps. The
             # resulting ps file has the given size with correct bounding
             # box so that there is no need to call 'pstoeps'
-            if is_eps or papertype == 'figure':
+            if is_eps:
                 paper_width, paper_height = orientation.swap_if_landscape(
                     self.figure.get_size_inches())
             else:
+                if papertype == 'auto':
+                    papertype = _get_papertype(width, height)
                 paper_width, paper_height = papersize[papertype]
 
             psfrag_rotated = _convert_psfrags(
@@ -1245,6 +1099,13 @@ showpage
     def draw(self):
         self.figure.draw_without_rendering()
         return super().draw()
+
+
+@_api.deprecated("3.6")
+def convert_psfrags(tmpfile, psfrags, font_preamble, custom_preamble,
+                    paper_width, paper_height, orientation):
+    return _convert_psfrags(
+        pathlib.Path(tmpfile), psfrags, paper_width, paper_height, orientation)
 
 
 def _convert_psfrags(tmppath, psfrags, paper_width, paper_height, orientation):
@@ -1280,9 +1141,8 @@ def _convert_psfrags(tmppath, psfrags, paper_width, paper_height, orientation):
 
     with TemporaryDirectory() as tmpdir:
         psfile = os.path.join(tmpdir, "tmp.ps")
-        # -R1 is a security flag used to prevent shell command execution
         cbook._check_and_log_subprocess(
-            ['dvips', '-q', '-R1', '-o', psfile, dvifile], _log)
+            ['dvips', '-q', '-R0', '-o', psfile, dvifile], _log)
         shutil.move(psfile, tmppath)
 
     # check if the dvips created a ps in landscape paper.  Somehow,
@@ -1312,22 +1172,17 @@ def gs_distill(tmpfile, eps=False, ptype='letter', bbox=None, rotated=False):
     """
 
     if eps:
-        paper_option = ["-dEPSCrop"]
-    elif ptype == "figure":
-        # The bbox will have its lower-left corner at (0, 0), so upper-right
-        # corner corresponds with paper size.
-        paper_option = [f"-dDEVICEWIDTHPOINTS={bbox[2]}",
-                        f"-dDEVICEHEIGHTPOINTS={bbox[3]}"]
+        paper_option = "-dEPSCrop"
     else:
-        paper_option = [f"-sPAPERSIZE={ptype}"]
+        paper_option = "-sPAPERSIZE=%s" % ptype
 
     psfile = tmpfile + '.ps'
     dpi = mpl.rcParams['ps.distiller.res']
 
     cbook._check_and_log_subprocess(
         [mpl._get_executable_info("gs").executable,
-         "-dBATCH", "-dNOPAUSE", "-dSAFER", "-r%d" % dpi, "-sDEVICE=ps2write",
-         *paper_option, f"-sOutputFile={psfile}", tmpfile],
+         "-dBATCH", "-dNOPAUSE", "-r%d" % dpi, "-sDEVICE=ps2write",
+         paper_option, "-sOutputFile=%s" % psfile, tmpfile],
         _log)
 
     os.remove(tmpfile)
@@ -1338,7 +1193,7 @@ def gs_distill(tmpfile, eps=False, ptype='letter', bbox=None, rotated=False):
     # the original bbox can be restored during the pstoeps step.
 
     if eps:
-        # For some versions of gs, above steps result in a ps file where the
+        # For some versions of gs, above steps result in an ps file where the
         # original bbox is no more correct. Do not adjust bbox for now.
         pstoeps(tmpfile, bbox, rotated=rotated)
 
@@ -1353,49 +1208,43 @@ def xpdf_distill(tmpfile, eps=False, ptype='letter', bbox=None, rotated=False):
     mpl._get_executable_info("gs")  # Effectively checks for ps2pdf.
     mpl._get_executable_info("pdftops")
 
-    if eps:
-        paper_option = ["-dEPSCrop"]
-    elif ptype == "figure":
-        # The bbox will have its lower-left corner at (0, 0), so upper-right
-        # corner corresponds with paper size.
-        paper_option = [f"-dDEVICEWIDTHPOINTS#{bbox[2]}",
-                        f"-dDEVICEHEIGHTPOINTS#{bbox[3]}"]
-    else:
-        paper_option = [f"-sPAPERSIZE#{ptype}"]
-
     with TemporaryDirectory() as tmpdir:
         tmppdf = pathlib.Path(tmpdir, "tmp.pdf")
         tmpps = pathlib.Path(tmpdir, "tmp.ps")
         # Pass options as `-foo#bar` instead of `-foo=bar` to keep Windows
-        # happy (https://ghostscript.com/doc/9.56.1/Use.htm#MS_Windows).
+        # happy (https://www.ghostscript.com/doc/9.22/Use.htm#MS_Windows).
         cbook._check_and_log_subprocess(
             ["ps2pdf",
-             "-dSAFER",
              "-dAutoFilterColorImages#false",
              "-dAutoFilterGrayImages#false",
              "-sAutoRotatePages#None",
              "-sGrayImageFilter#FlateEncode",
              "-sColorImageFilter#FlateEncode",
-             *paper_option,
+             "-dEPSCrop" if eps else "-sPAPERSIZE#%s" % ptype,
              tmpfile, tmppdf], _log)
         cbook._check_and_log_subprocess(
-            ["pdftops", "-paper", "match", "-level3", tmppdf, tmpps], _log)
+            ["pdftops", "-paper", "match", "-level2", tmppdf, tmpps], _log)
         shutil.move(tmpps, tmpfile)
     if eps:
         pstoeps(tmpfile)
 
 
-def _get_bbox_header(lbrt):
-    """Return a PostScript header string for bounding box *lbrt*=(l, b, r, t)."""
-    l, b, r, t = lbrt
-    return (f"%%BoundingBox: {int(l)} {int(b)} {math.ceil(r)} {math.ceil(t)}\n"
-            f"%%HiResBoundingBox: {l:.6f} {b:.6f} {r:.6f} {t:.6f}")
+def get_bbox_header(lbrt, rotated=False):
+    """
+    Return a postscript header string for the given bbox lbrt=(l, b, r, t).
+    Optionally, return rotate command.
+    """
 
-
-def _get_rotate_command(lbrt):
-    """Return a PostScript 90° rotation command for bounding box *lbrt*=(l, b, r, t)."""
     l, b, r, t = lbrt
-    return f"{l+r:.2f} {0:.2f} translate\n90 rotate"
+    if rotated:
+        rotate = "%.2f %.2f translate\n90 rotate" % (l+r, 0)
+    else:
+        rotate = ""
+    bbox_info = '%%%%BoundingBox: %d %d %d %d' % (l, b, np.ceil(r), np.ceil(t))
+    hires_bbox_info = '%%%%HiResBoundingBox: %.6f %.6f %.6f %.6f' % (
+        l, b, r, t)
+
+    return '\n'.join([bbox_info, hires_bbox_info]), rotate
 
 
 def pstoeps(tmpfile, bbox=None, rotated=False):
@@ -1405,6 +1254,12 @@ def pstoeps(tmpfile, bbox=None, rotated=False):
     None, original bbox will be used.
     """
 
+    # if rotated==True, the output eps file need to be rotated
+    if bbox:
+        bbox_info, rotate = get_bbox_header(bbox, rotated=rotated)
+    else:
+        bbox_info, rotate = None, None
+
     epsfile = tmpfile + '.eps'
     with open(epsfile, 'wb') as epsh, open(tmpfile, 'rb') as tmph:
         write = epsh.write
@@ -1413,7 +1268,7 @@ def pstoeps(tmpfile, bbox=None, rotated=False):
             if line.startswith(b'%!PS'):
                 write(b"%!PS-Adobe-3.0 EPSF-3.0\n")
                 if bbox:
-                    write(_get_bbox_header(bbox).encode('ascii') + b'\n')
+                    write(bbox_info.encode('ascii') + b'\n')
             elif line.startswith(b'%%EndComments'):
                 write(line)
                 write(b'%%BeginProlog\n'
@@ -1425,8 +1280,8 @@ def pstoeps(tmpfile, bbox=None, rotated=False):
                       b'/setpagedevice {pop} def\n'
                       b'%%EndProlog\n'
                       b'%%Page 1 1\n')
-                if rotated:  # The output eps file need to be rotated.
-                    write(_get_rotate_command(bbox).encode('ascii') + b'\n')
+                if rotate:
+                    write(rotate.encode('ascii') + b'\n')
                 break
             elif bbox and line.startswith((b'%%Bound', b'%%HiResBound',
                                            b'%%DocumentMedia', b'%%Pages')):
@@ -1468,7 +1323,7 @@ FigureManagerPS = FigureManagerBase
 
 # The usage comments use the notation of the operator summary
 # in the PostScript Language reference manual.
-_psDefs = [
+psDefs = [
     # name proc  *_d*  -
     # Note that this cannot be bound to /d, because when embedding a Type3 font
     # we may want to define a "d" glyph using "/d{...} d" which would locally
@@ -1486,6 +1341,20 @@ _psDefs = [
     "/cl { closepath } _d",
     # *ce*  -
     "/ce { closepath eofill } _d",
+    # w h x y  *box*  -
+    """/box {
+      m
+      1 index 0 r
+      0 exch r
+      neg 0 r
+      cl
+    } _d""",
+    # w h x y  *clipbox*  -
+    """/clipbox {
+      box
+      clip
+      newpath
+    } _d""",
     # wx wy llx lly urx ury  *setcachedevice*  -
     "/sc { setcachedevice } _d",
 ]
@@ -1493,5 +1362,4 @@ _psDefs = [
 
 @_Backend.export
 class _BackendPS(_Backend):
-    backend_version = 'Level II'
     FigureCanvas = FigureCanvasPS

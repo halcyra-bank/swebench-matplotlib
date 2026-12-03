@@ -1,13 +1,10 @@
 """
-Classes for the ticks and x- and y-axis.
+Classes for the ticks and x and y axis.
 """
 
-import contextlib
 import datetime
 import functools
 import logging
-from numbers import Real
-import warnings
 
 import numpy as np
 
@@ -21,7 +18,6 @@ import matplotlib.text as mtext
 import matplotlib.ticker as mticker
 import matplotlib.transforms as mtransforms
 import matplotlib.units as munits
-from matplotlib.ticker import NullLocator
 
 _log = logging.getLogger(__name__)
 
@@ -31,7 +27,7 @@ GRIDLINE_INTERPOLATION_STEPS = 180
 # allows all Line2D kwargs.
 _line_inspector = martist.ArtistInspector(mlines.Line2D)
 _line_param_names = _line_inspector.get_setters()
-_line_param_aliases = [next(iter(d)) for d in _line_inspector.aliasd.values()]
+_line_param_aliases = [list(d)[0] for d in _line_inspector.aliasd.values()]
 _gridline_param_names = ['grid_' + name
                          for name in _line_param_names + _line_param_aliases]
 
@@ -46,26 +42,17 @@ class Tick(martist.Artist):
 
     Attributes
     ----------
-    tick1line : `~matplotlib.lines.Line2D`
+    tick1line : `.Line2D`
         The left/bottom tick marker.
-    tick2line : `~matplotlib.lines.Line2D`
+    tick2line : `.Line2D`
         The right/top tick marker.
-    gridline : `~matplotlib.lines.Line2D`
+    gridline : `.Line2D`
         The grid line associated with the label position.
-    label1 : `~matplotlib.text.Text`
+    label1 : `.Text`
         The left/bottom tick label.
-    label2 : `~matplotlib.text.Text`
+    label2 : `.Text`
         The right/top tick label.
 
-    Notes
-    -----
-    Ticks are managed though the autoscaling / view limit mechanism and therefore
-    need very careful handling when explicitly accessed, see :ref:`axes-tick-objects`.
-
-    The tick lines are implemented as `~matplotlib.lines.Line2D` instances using the
-    `~.matplotlib.markers` TICKLEFT, TICKRIGHT, TICKDOWN, TICKUP. Therefore,
-    properties are controlled via the marker, e.g. for the color
-    `.Line2D.set_markeredgecolor` and not `.Line2D.set_color`.
     """
     def __init__(
         self, axes, loc, *,
@@ -76,7 +63,6 @@ class Tick(martist.Artist):
         pad=None,
         labelsize=None,
         labelcolor=None,
-        labelfontfamily=None,
         zorder=None,
         gridOn=None,  # defaults to axes.grid depending on axes.grid.which
         tick1On=True,
@@ -85,7 +71,6 @@ class Tick(martist.Artist):
         label2On=False,
         major=True,
         labelrotation=0,
-        labelrotation_mode=None,
         grid_color=None,
         grid_linestyle=None,
         grid_linewidth=None,
@@ -93,25 +78,23 @@ class Tick(martist.Artist):
         **kwargs,  # Other Line2D kwargs applied to gridlines.
     ):
         """
-        Parameters
-        ----------
-        loc
-            The tick location in data coords.
-        size
-            The tick size in points.
+        bbox is the Bound2D bounding box in display coords of the Axes
+        loc is the tick location in data coords
+        size is the tick size in points
         """
         super().__init__()
 
         if gridOn is None:
-            which = mpl.rcParams['axes.grid.which']
-            if major and which in ('both', 'major'):
+            if major and (mpl.rcParams['axes.grid.which']
+                          in ('both', 'major')):
                 gridOn = mpl.rcParams['axes.grid']
-            elif not major and which in ('both', 'minor'):
+            elif (not major) and (mpl.rcParams['axes.grid.which']
+                                  in ('both', 'minor')):
                 gridOn = mpl.rcParams['axes.grid']
             else:
                 gridOn = False
 
-        self.set_figure(axes.get_figure(root=False))
+        self.set_figure(axes.figure)
         self.axes = axes
 
         self._loc = loc
@@ -119,15 +102,31 @@ class Tick(martist.Artist):
 
         name = self.__name__
         major_minor = "major" if major else "minor"
-        self._size = mpl._val_or_rc(size, f"{name}.{major_minor}.size")
-        self._width = mpl._val_or_rc(width, f"{name}.{major_minor}.width")
-        self._base_pad = mpl._val_or_rc(pad, f"{name}.{major_minor}.pad")
-        color = mpl._val_or_rc(color, f"{name}.color")
-        labelcolor = mpl._val_or_rc(labelcolor, f"{name}.labelcolor")
-        if cbook._str_equal(labelcolor, 'inherit'):
+
+        if size is None:
+            size = mpl.rcParams[f"{name}.{major_minor}.size"]
+        self._size = size
+
+        if width is None:
+            width = mpl.rcParams[f"{name}.{major_minor}.width"]
+        self._width = width
+
+        if color is None:
+            color = mpl.rcParams[f"{name}.color"]
+
+        if pad is None:
+            pad = mpl.rcParams[f"{name}.{major_minor}.pad"]
+        self._base_pad = pad
+
+        if labelcolor is None:
+            labelcolor = mpl.rcParams[f"{name}.labelcolor"]
+
+        if labelcolor == 'inherit':
             # inherit from tick color
             labelcolor = mpl.rcParams[f"{name}.color"]
-        labelsize = mpl._val_or_rc(labelsize, f"{name}.labelsize")
+
+        if labelsize is None:
+            labelsize = mpl.rcParams[f"{name}.labelsize"]
 
         self._set_labelrotation(labelrotation)
 
@@ -138,47 +137,30 @@ class Tick(martist.Artist):
                 zorder = mlines.Line2D.zorder
         self._zorder = zorder
 
-        grid_color = mpl._val_or_rc(
-            grid_color,
-            f"grid.{major_minor}.color",
-            "grid.color",
-        )
-        grid_linestyle = mpl._val_or_rc(
-            grid_linestyle,
-            f"grid.{major_minor}.linestyle",
-            "grid.linestyle",
-        )
-        grid_linewidth = mpl._val_or_rc(
-            grid_linewidth,
-            f"grid.{major_minor}.linewidth",
-            "grid.linewidth",
-        )
-        if grid_alpha is None:
-            if mcolors._has_alpha_channel(grid_color):
-                # Extract alpha from the color
-                # alpha precedence: kwarg > color alpha > rcParams['grid.alpha']
-                rgba = mcolors.to_rgba(grid_color)
-                grid_color = rgba[:3]  # RGB only
-                grid_alpha = rgba[3]    # Alpha from color
-            else:
-                # No alpha in color, use rcParams
-                grid_alpha = mpl._val_or_rc(
-                    # grid_alpha is None so we can use the first key
-                    mpl.rcParams[f"grid.{major_minor}.alpha"],
-                    "grid.alpha",
-                )
-
-        grid_kw = {k[5:]: v for k, v in kwargs.items() if k != "rotation_mode"}
+        if grid_color is None:
+            grid_color = mpl.rcParams["grid.color"]
+        if grid_linestyle is None:
+            grid_linestyle = mpl.rcParams["grid.linestyle"]
+        if grid_linewidth is None:
+            grid_linewidth = mpl.rcParams["grid.linewidth"]
+        if grid_alpha is None and not mcolors._has_alpha_channel(grid_color):
+            # alpha precedence: kwarg > color alpha > rcParams['grid.alpha']
+            # Note: only resolve to rcParams if the color does not have alpha
+            # otherwise `grid(color=(1, 1, 1, 0.5))` would work like
+            #   grid(color=(1, 1, 1, 0.5), alpha=rcParams['grid.alpha'])
+            # so the that the rcParams default would override color alpha.
+            grid_alpha = mpl.rcParams["grid.alpha"]
+        grid_kw = {k[5:]: v for k, v in kwargs.items()}
 
         self.tick1line = mlines.Line2D(
             [], [],
             color=color, linestyle="none", zorder=zorder, visible=tick1On,
-            markeredgecolor=color, markersize=self._size, markeredgewidth=self._width,
+            markeredgecolor=color, markersize=size, markeredgewidth=width,
         )
         self.tick2line = mlines.Line2D(
             [], [],
             color=color, linestyle="none", zorder=zorder, visible=tick2On,
-            markeredgecolor=color, markersize=self._size, markeredgewidth=self._width,
+            markeredgecolor=color, markersize=size, markeredgewidth=width,
         )
         self.gridline = mlines.Line2D(
             [], [],
@@ -191,13 +173,11 @@ class Tick(martist.Artist):
         self.label1 = mtext.Text(
             np.nan, np.nan,
             fontsize=labelsize, color=labelcolor, visible=label1On,
-            fontfamily=labelfontfamily, rotation=self._labelrotation[1],
-            rotation_mode=labelrotation_mode)
+            rotation=self._labelrotation[1])
         self.label2 = mtext.Text(
             np.nan, np.nan,
             fontsize=labelsize, color=labelcolor, visible=label2On,
-            fontfamily=labelfontfamily, rotation=self._labelrotation[1],
-            rotation_mode=labelrotation_mode)
+            rotation=self._labelrotation[1])
 
         self._apply_tickdir(tickdir)
 
@@ -206,6 +186,11 @@ class Tick(martist.Artist):
             self._set_artist_props(artist)
 
         self.update_position(loc)
+
+    @property
+    @_api.deprecated("3.1", alternative="Tick.label1", pending=True)
+    def label(self):
+        return self.label1
 
     def _set_labelrotation(self, labelrotation):
         if isinstance(labelrotation, str):
@@ -219,19 +204,22 @@ class Tick(martist.Artist):
         _api.check_in_list(['auto', 'default'], labelrotation=mode)
         self._labelrotation = (mode, angle)
 
-    @property
-    def _pad(self):
-        return self._base_pad + self.get_tick_padding()
-
     def _apply_tickdir(self, tickdir):
         """Set tick direction.  Valid values are 'out', 'in', 'inout'."""
-        # This method is responsible for verifying input and, in subclasses, for setting
-        # the tick{1,2}line markers.  From the user perspective this should always be
-        # called through _apply_params, which further updates ticklabel positions using
-        # the new pads.
-        tickdir = mpl._val_or_rc(tickdir, f'{self.__name__}.direction')
+        # This method is responsible for updating `_pad`, and, in subclasses,
+        # for setting the tick{1,2}line markers as well.  From the user
+        # perspective this should always be called though _apply_params, which
+        # further updates ticklabel positions using the new pads.
+        if tickdir is None:
+            tickdir = mpl.rcParams[f'{self.__name__}.direction']
         _api.check_in_list(['in', 'out', 'inout'], tickdir=tickdir)
         self._tickdir = tickdir
+        self._pad = self._base_pad + self.get_tick_padding()
+
+    @_api.deprecated("3.5", alternative="`.Axis.set_tick_params`")
+    def apply_tickdir(self, tickdir):
+        self._apply_tickdir(tickdir)
+        self.stale = True
 
     def get_tickdir(self):
         return self._tickdir
@@ -250,30 +238,14 @@ class Tick(martist.Artist):
                     self.gridline, self.label1, self.label2]
         return children
 
-    def set_clip_path(self, path, transform=None):
+    def set_clip_path(self, clippath, transform=None):
         # docstring inherited
-        super().set_clip_path(path, transform)
-        self.gridline.set_clip_path(path, transform)
+        super().set_clip_path(clippath, transform)
+        self.gridline.set_clip_path(clippath, transform)
         self.stale = True
 
-    def _configure_for_axis(self, axis, major):
-        """
-        Apply axis-level configuration to a freshly-materialized Tick.
-
-        Used by `_LazyTickList` to apply ``set_tick_params()`` overrides
-        held on the Axis and to stamp the clip state set via
-        ``Axis.set_clip_path`` onto the Tick and its gridline.
-        """
-        # Subclasses of Axis (e.g. SkewXAxis in the skewt gallery example)
-        # may override _get_tick() without forwarding _{major,minor}_tick_kw,
-        # so apply them here.
-        tick_kw = axis._major_tick_kw if major else axis._minor_tick_kw
-        if tick_kw:
-            self._apply_params(**tick_kw)
-        for artist in (self, self.gridline):
-            artist.clipbox = axis.clipbox
-            artist._clippath = axis._clippath
-            artist._clipon = axis._clipon
+    def get_pad_pixels(self):
+        return self.figure.dpi * self._base_pad / 72
 
     def contains(self, mouseevent):
         """
@@ -282,6 +254,9 @@ class Tick(martist.Artist):
         This function always returns false.  It is more useful to test if the
         axis as a whole contains the mouse rather than the set of tick marks.
         """
+        inside, info = self._default_contains(mouseevent)
+        if inside is not None:
+            return inside, info
         return False, {}
 
     def set_pad(self, val):
@@ -299,6 +274,21 @@ class Tick(martist.Artist):
         """Get the value of the tick label pad in points."""
         return self._base_pad
 
+    def _get_text1(self):
+        """Get the default Text 1 instance."""
+
+    def _get_text2(self):
+        """Get the default Text 2 instance."""
+
+    def _get_tick1line(self):
+        """Get the default line2D instance for tick1."""
+
+    def _get_tick2line(self):
+        """Get the default line2D instance for tick2."""
+
+    def _get_gridline(self):
+        """Get the default grid Line2d instance for this tick."""
+
     def get_loc(self):
         """Return the tick location (data coords) as a scalar."""
         return self._loc
@@ -315,6 +305,30 @@ class Tick(martist.Artist):
         renderer.close_group(self.__name__)
         self.stale = False
 
+    def set_label1(self, s):
+        """
+        Set the label1 text.
+
+        Parameters
+        ----------
+        s : str
+        """
+        self.label1.set_text(s)
+        self.stale = True
+
+    set_label = set_label1
+
+    def set_label2(self, s):
+        """
+        Set the label2 text.
+
+        Parameters
+        ----------
+        s : str
+        """
+        self.label2.set_text(s)
+        self.stale = True
+
     def set_url(self, url):
         """
         Set the url of label1 and label2.
@@ -329,7 +343,7 @@ class Tick(martist.Artist):
         self.stale = True
 
     def _set_artist_props(self, a):
-        a.set_figure(self.get_figure(root=False))
+        a.set_figure(self.figure)
 
     def get_view_interval(self):
         """
@@ -376,22 +390,12 @@ class Tick(martist.Artist):
             self.label2.set(rotation=self._labelrotation[1])
 
         label_kw = {k[5:]: v for k, v in kwargs.items()
-                    if k in ['labelsize', 'labelcolor', 'labelfontfamily',
-                             'labelrotation_mode']}
+                    if k in ['labelsize', 'labelcolor']}
         self.label1.set(**label_kw)
         self.label2.set(**label_kw)
 
         grid_kw = {k[5:]: v for k, v in kwargs.items()
                    if k in _gridline_param_names}
-        # If grid_color has an alpha channel and grid_alpha is not explicitly
-        # set, extract the alpha from the color.
-        if 'color' in grid_kw and 'alpha' not in grid_kw:
-            grid_color = grid_kw['color']
-            if mcolors._has_alpha_channel(grid_color):
-                # Convert to rgba to extract alpha
-                rgba = mcolors.to_rgba(grid_color)
-                grid_kw['color'] = rgba[:3]  # RGB only
-                grid_kw['alpha'] = rgba[3]    # Alpha channel
         self.gridline.set(**grid_kw)
 
     def update_position(self, loc):
@@ -533,9 +537,9 @@ class Ticker:
 
     Attributes
     ----------
-    locator : `~matplotlib.ticker.Locator` subclass
+    locator : `matplotlib.ticker.Locator` subclass
         Determines the positions of the ticks.
-    formatter : `~matplotlib.ticker.Formatter` subclass
+    formatter : `matplotlib.ticker.Formatter` subclass
         Determines the format of the tick labels.
     """
 
@@ -568,26 +572,6 @@ class Ticker:
         self._formatter = formatter
 
 
-@contextlib.contextmanager
-def _rc_context_raw(snapshot):
-    """
-    Like ``mpl.rc_context(snapshot)`` but bypasses ``RcParams`` validators
-    on entry and exit; re-applying a snapshot to its own values must not
-    re-trigger one-shot validator warnings (e.g. ``toolbar='toolmanager'``).
-    ``snapshot=None`` is a no-op.
-    """
-    if snapshot is None:
-        yield
-        return
-    rc = mpl.rcParams
-    orig = dict(rc)
-    rc._update_raw(snapshot)
-    try:
-        yield
-    finally:
-        rc._update_raw(orig)
-
-
 class _LazyTickList:
     """
     A descriptor for lazy instantiation of tick lists.
@@ -599,27 +583,25 @@ class _LazyTickList:
     def __init__(self, major):
         self._major = major
 
-    def __get__(self, instance, owner):
-        """Materialize the descriptor to a list with one configured tick."""
+    def __get__(self, instance, cls):
         if instance is None:
             return self
-        # 1. Bind a placeholder so reentrant access via _get_tick() (e.g.
-        #    projections overriding get_xaxis_text1_transform) does not
-        #    recurse back into this descriptor.
-        # 2. Build the tick under the rcParams snapshot from the last
-        #    Axis.clear() so its sub-artists pick up the right rcParams.
-        # 3. Apply set_tick_params() overrides and axis state.
-        # 4. Re-bind the final list; _get_tick() may have called
-        #    reset_ticks(), which pops the attribute, so this assignment
-        #    is what makes future accesses skip the descriptor.
-        attr = 'majorTicks' if self._major else 'minorTicks'
-        setattr(instance, attr, ())  # placeholder; not appended to
-        with _rc_context_raw(instance._tick_rcParams):
-            tick = instance._get_tick(major=self._major)
-        tick._configure_for_axis(instance, self._major)
-        tick_list = [tick]
-        setattr(instance, attr, tick_list)
-        return tick_list
+        else:
+            # instance._get_tick() can itself try to access the majorTicks
+            # attribute (e.g. in certain projection classes which override
+            # e.g. get_xaxis_text1_transform).  In order to avoid infinite
+            # recursion, first set the majorTicks on the instance to an empty
+            # list, then create the tick and append it.
+            if self._major:
+                instance.majorTicks = []
+                tick = instance._get_tick(major=True)
+                instance.majorTicks.append(tick)
+                return instance.majorTicks
+            else:
+                instance.minorTicks = []
+                tick = instance._get_tick(major=False)
+                instance.minorTicks.append(tick)
+                return instance.minorTicks
 
 
 class Axis(martist.Artist):
@@ -630,37 +612,25 @@ class Axis(martist.Artist):
     ----------
     isDefault_label : bool
 
-    axes : `~matplotlib.axes.Axes`
+    axes : `matplotlib.axes.Axes`
         The `~.axes.Axes` to which the Axis belongs.
-    major : `~matplotlib.axis.Ticker`
+    major : `matplotlib.axis.Ticker`
         Determines the major tick positions and their label format.
-    minor : `~matplotlib.axis.Ticker`
+    minor : `matplotlib.axis.Ticker`
         Determines the minor tick positions and their label format.
-    callbacks : `~matplotlib.cbook.CallbackRegistry`
+    callbacks : `matplotlib.cbook.CallbackRegistry`
 
-    label : `~matplotlib.text.Text`
+    label : `.Text`
         The axis label.
     labelpad : float
         The distance between the axis label and the tick labels.
-        Defaults to :rc:`axes.labelpad`.
-    offsetText : `~matplotlib.text.Text`
+        Defaults to :rc:`axes.labelpad` = 4.
+    offsetText : `.Text`
         A `.Text` object containing the data offset of the ticks (if any).
     pickradius : float
         The acceptance radius for containment tests. See also `.Axis.contains`.
     majorTicks : list of `.Tick`
         The major ticks.
-
-        .. warning::
-
-            Ticks are not guaranteed to be persistent. Various operations
-            can create, delete and modify the Tick instances. There is an
-            imminent risk that changes to individual ticks will not
-            survive if you work on the figure further (including also
-            panning/zooming on a displayed figure).
-
-            Working on the individual ticks is a method of last resort.
-            Use `.set_tick_params` instead if possible.
-
     minorTicks : list of `.Tick`
         The minor ticks.
     """
@@ -668,41 +638,33 @@ class Axis(martist.Artist):
     # The class used in _get_tick() to create tick instances. Must either be
     # overwritten in subclasses, or subclasses must reimplement _get_tick().
     _tick_class = None
-    converter = _api.deprecate_privatize_attribute(
-                    "3.10",
-                    alternative="get_converter and set_converter methods"
-                )
 
     def __str__(self):
         return "{}({},{})".format(
             type(self).__name__, *self.axes.transAxes.transform((0, 0)))
 
-    def __init__(self, axes, *, pickradius=15, clear=True):
+    def __init__(self, axes, pickradius=15):
         """
         Parameters
         ----------
-        axes : `~matplotlib.axes.Axes`
+        axes : `matplotlib.axes.Axes`
             The `~.axes.Axes` to which the created Axis belongs.
         pickradius : float
             The acceptance radius for containment tests. See also
             `.Axis.contains`.
-        clear : bool, default: True
-            Whether to clear the Axis on creation. This is not required, e.g.,  when
-            creating an Axis as part of an Axes, as ``Axes.clear`` will call
-            ``Axis.clear``.
-            .. versionadded:: 3.8
         """
         super().__init__()
         self._remove_overlapping_locs = True
 
-        self.set_figure(axes.get_figure(root=False))
+        self.set_figure(axes.figure)
 
         self.isDefault_label = True
 
         self.axes = axes
         self.major = Ticker()
         self.minor = Ticker()
-        self.callbacks = cbook.CallbackRegistry(signals=["units"])
+        self.callbacks = cbook.CallbackRegistry(
+            signals=["units", "units finalize"])
 
         self._autolabelpos = True
 
@@ -711,8 +673,7 @@ class Axis(martist.Artist):
             fontsize=mpl.rcParams['axes.labelsize'],
             fontweight=mpl.rcParams['axes.labelweight'],
             color=mpl.rcParams['axes.labelcolor'],
-        )  #: The `.Text` object of the axis label.
-
+        )
         self._set_artist_props(self.label)
         self.offsetText = mtext.Text(np.nan, np.nan)
         self._set_artist_props(self.offsetText)
@@ -724,20 +685,9 @@ class Axis(martist.Artist):
         # Initialize here for testing; later add API
         self._major_tick_kw = dict()
         self._minor_tick_kw = dict()
-        # Snapshot of rcParams from the last Axis.clear() (or
-        # set_tick_params(reset=True)); re-applied by _LazyTickList when
-        # it lazily materializes a Tick. Kept separate from
-        # _major_tick_kw/_minor_tick_kw, which hold user-provided
-        # set_tick_params() overrides rather than ambient rcParams.
-        self._tick_rcParams = None
 
-        if clear:
-            self.clear()
-        else:
-            self._converter = None
-            self._converter_is_explicit = False
-            self.units = None
-
+        self.clear()
+        self._set_scale('linear')
         self._autoscale_on = True
 
     @property
@@ -772,21 +722,6 @@ class Axis(martist.Artist):
     def isDefault_minfmt(self, value):
         self.minor._formatter_is_default = value
 
-    def _get_shared_axes(self):
-        """Return a list of shared Axes for current axis."""
-        return self.axes._shared_axes[
-            self._get_axis_name()].get_siblings(self.axes)
-
-    def _get_shared_axis(self):
-        """Return list of shared axis for current axis."""
-        name = self._get_axis_name()
-        return [ax._axis_map[name] for ax in self._get_shared_axes()]
-
-    def _get_axis_name(self):
-        """Return the axis name."""
-        return next(name for name, axis in self.axes._axis_map.items()
-                    if axis is self)
-
     # During initialization, Axis objects often create ticks that are later
     # unused; this turns out to be a very slow step.  Instead, use a custom
     # descriptor to make the tick lists lazy and instantiate them as needed.
@@ -810,7 +745,7 @@ class Axis(martist.Artist):
 
         By default, the x coordinate of the y label and the y coordinate of the
         x label are determined by the tick label bounding boxes, but this can
-        lead to poor alignment of multiple labels if there are multiple Axes.
+        lead to poor alignment of multiple labels if there are multiple axes.
 
         You can also specify the coordinate system of the label with the
         transform.  If None, the default coordinate system will be the axes
@@ -825,7 +760,6 @@ class Axis(martist.Artist):
         self.stale = True
 
     def get_transform(self):
-        """Return the transform used in the Axis' scale"""
         return self._scale.get_transform()
 
     def get_scale(self):
@@ -844,53 +778,8 @@ class Axis(martist.Artist):
         self.isDefault_majfmt = True
         self.isDefault_minfmt = True
 
-    # This method is directly wrapped by Axes.set_{x,y}scale.
-    def _set_axes_scale(self, value, **kwargs):
-        """
-        Set this Axis' scale.
-
-        Parameters
-        ----------
-        value : str or `.ScaleBase`
-            The axis scale type to apply.  Valid string values are the names of scale
-            classes ("linear", "log", "function",...).  These may be the names of any
-            of the :ref:`built-in scales<builtin_scales>` or of any custom scales
-            registered using `matplotlib.scale.register_scale`.
-
-        **kwargs
-            If *value* is a string, keywords are passed to the instantiation method of
-            the respective class.
-        """
-        name = self._get_axis_name()
-        old_default_lims = (self.get_major_locator()
-                            .nonsingular(-np.inf, np.inf))
-        for ax in self._get_shared_axes():
-            ax._axis_map[name]._set_scale(value, **kwargs)
-            ax._update_transScale()
-            ax.stale = True
-        new_default_lims = (self.get_major_locator()
-                            .nonsingular(-np.inf, np.inf))
-        if old_default_lims != new_default_lims:
-            # Force autoscaling now, to take advantage of the scale locator's
-            # nonsingular() before it possibly gets swapped out by the user.
-            self.axes.autoscale_view(
-                **{f"scale{k}": k == name for k in self.axes._axis_names})
-
     def limit_range_for_scale(self, vmin, vmax):
-        """
-        Return the range *vmin*, *vmax*, restricted to the domain supported by the
-        current scale.
-        """
         return self._scale.limit_range_for_scale(vmin, vmax, self.get_minpos())
-
-    def _nan_out_of_scale_range(self, data):
-        """
-        Return *data* with values that are out of range for this axis's scale
-        replaced by NaN. E.g. ``<=0`` on a log axis.
-        """
-        data = np.asanyarray(data, dtype=float)
-        valid = self._scale.val_in_range(data)
-        return data if np.all(valid) else np.where(valid, data, np.nan)
 
     def _get_autoscale_on(self):
         """Return whether this Axis is autoscaled."""
@@ -898,43 +787,52 @@ class Axis(martist.Artist):
 
     def _set_autoscale_on(self, b):
         """
-        Set whether this Axis is autoscaled when drawing or by `.Axes.autoscale_view`.
-
-        If b is None, then the value is not changed.
+        Set whether this Axis is autoscaled when drawing or by
+        `.Axes.autoscale_view`.
 
         Parameters
         ----------
         b : bool
-
-        See Also
-        --------
-        matplotlib.axes.Axes.autoscale
-        matplotlib.axes.Axes.set_autoscale_on
-        matplotlib.axes.Axes.get_autoscalex_on
-        matplotlib.axes.Axes.set_autoscalex_on
-        matplotlib.axes.Axes.get_autoscaley_on
-        matplotlib.axes.Axes.set_autoscaley_on
         """
-        if b is not None:
-            self._autoscale_on = b
+        self._autoscale_on = b
 
     def get_children(self):
         return [self.label, self.offsetText,
                 *self.get_major_ticks(), *self.get_minor_ticks()]
 
-    def _reset_major_tick_kw(self):
+    def _reset_major_tick_kw(self, keep_tick_and_label_visibility=False):
+        """
+        Reset major tick params to defaults.
+
+        Shared subplots pre-configure tick and label visibility. To keep this
+        beyond an Axis.clear() operation, we may
+        *keep_tick_and_label_visibility*.
+        """
+        backup = {name: value for name, value in self._major_tick_kw.items()
+                  if name in ['tick1On', 'tick2On', 'label1On', 'label2On']}
         self._major_tick_kw.clear()
+        if keep_tick_and_label_visibility:
+            self._major_tick_kw.update(backup)
         self._major_tick_kw['gridOn'] = (
                 mpl.rcParams['axes.grid'] and
                 mpl.rcParams['axes.grid.which'] in ('both', 'major'))
-        self._tick_rcParams = dict(mpl.rcParams)
 
-    def _reset_minor_tick_kw(self):
+    def _reset_minor_tick_kw(self, keep_tick_and_label_visibility=False):
+        """
+        Reset minor tick params to defaults.
+
+        Shared subplots pre-configure tick and label visibility. To keep this
+        beyond an Axis.clear() operation, we may
+        *keep_tick_and_label_visibility*.
+        """
+        backup = {name: value for name, value in self._minor_tick_kw.items()
+                  if name in ['tick1On', 'tick2On', 'label1On', 'label2On']}
         self._minor_tick_kw.clear()
+        if keep_tick_and_label_visibility:
+            self._minor_tick_kw.update(backup)
         self._minor_tick_kw['gridOn'] = (
                 mpl.rcParams['axes.grid'] and
                 mpl.rcParams['axes.grid.which'] in ('both', 'minor'))
-        self._tick_rcParams = dict(mpl.rcParams)
 
     def clear(self):
         """
@@ -948,41 +846,32 @@ class Axis(martist.Artist):
         - major and minor grid
         - units
         - registered callbacks
-        """
-        self.label._reset_visual_defaults()
-        # The above resets the label formatting using text rcParams,
-        # so we then update the formatting using axes rcParams
-        self.label.set_color(mpl.rcParams['axes.labelcolor'])
-        self.label.set_fontsize(mpl.rcParams['axes.labelsize'])
-        self.label.set_fontweight(mpl.rcParams['axes.labelweight'])
-        self.offsetText._reset_visual_defaults()
-        self.labelpad = mpl.rcParams['axes.labelpad']
 
-        self._init()
+        This does not reset tick and tick label visibility.
+        """
+
+        self.label.set_text('')  # self.set_label_text would change isDefault_
 
         self._set_scale('linear')
 
         # Clear the callback registry for this axis, or it may "leak"
-        self.callbacks = cbook.CallbackRegistry(signals=["units"])
-
-        # Snapshot current rcParams so that a Tick materialized later by
-        # _LazyTickList (possibly outside any rc_context() active now)
-        # sees the same rcParams an eager pre-lazy tick would have.
-        self._tick_rcParams = dict(mpl.rcParams)
+        self.callbacks = cbook.CallbackRegistry(
+            signals=["units", "units finalize"])
 
         # whether the grids are on
-        self._major_tick_kw['gridOn'] = (
-                mpl.rcParams['axes.grid'] and
-                mpl.rcParams['axes.grid.which'] in ('both', 'major'))
-        self._minor_tick_kw['gridOn'] = (
-                mpl.rcParams['axes.grid'] and
-                mpl.rcParams['axes.grid.which'] in ('both', 'minor'))
+        self._reset_major_tick_kw(keep_tick_and_label_visibility=True)
+        self._reset_minor_tick_kw(keep_tick_and_label_visibility=True)
         self.reset_ticks()
 
-        self._converter = None
-        self._converter_is_explicit = False
+        self.converter = None
         self.units = None
+        self.set_units(None)
         self.stale = True
+
+    @_api.deprecated("3.4", alternative="`.Axis.clear`")
+    def cla(self):
+        """Clear this axis."""
+        return self.clear()
 
     def reset_ticks(self):
         """
@@ -990,84 +879,19 @@ class Axis(martist.Artist):
 
         Each list starts with a single fresh Tick.
         """
-        # Drop any materialized tick lists so the _LazyTickList descriptor is
-        # reactivated on next access. If ticks were already materialized,
-        # re-apply the axes-patch clip path; otherwise skip.
-        had_major = bool(self.__dict__.pop('majorTicks', None))
-        had_minor = bool(self.__dict__.pop('minorTicks', None))
-        if had_major or had_minor:
-            try:
-                self.set_clip_path(self.axes.patch)
-            except AttributeError:
-                pass
-
-    def _existing_ticks(self, major=None):
-        """
-        Yield already-materialized ticks without triggering the lazy descriptor.
-
-        `majorTicks` and `minorTicks` are `_LazyTickList` descriptors that
-        create a fresh `.Tick` on first access. Several internal methods
-        (`set_clip_path`, `set_tick_params`) need to touch every
-        *already-materialized* tick without forcing materialization, because
-        doing so would
-
-        (a) create throwaway Tick objects during ``Axes.__init__`` and
-            ``Axes.__clear``
-        (b) risk re-entering the
-            ``Spine.set_position -> Axis.reset_ticks -> Axis.set_clip_path
-            -> _LazyTickList.__get__ -> Tick.__init__ -> Spine.set_position``
-            cascade.
-
-        Reading the instance ``__dict__`` directly bypasses the descriptor.
-
-        Parameters
-        ----------
-        major : bool, optional
-            If True, yield only major ticks; if False, only minor ticks;
-            if None (default), yield major followed by minor.
-        """
-        if major is None or major:
-            yield from self.__dict__.get('majorTicks', ())
-        if major is None or not major:
-            yield from self.__dict__.get('minorTicks', ())
-
-    def minorticks_on(self):
-        """
-        Display default minor ticks on the Axis, depending on the scale
-        (`~.axis.Axis.get_scale`).
-
-        Scales use specific minor locators:
-
-        - log: `~.LogLocator`
-        - symlog: `~.SymmetricalLogLocator`
-        - asinh: `~.AsinhLocator`
-        - logit: `~.LogitLocator`
-        - default: `~.AutoMinorLocator`
-
-        Displaying minor ticks may reduce performance; you may turn them off
-        using `minorticks_off()` if drawing speed is a problem.
-        """
-        scale = self.get_scale()
-        if scale == 'log':
-            s = self._scale
-            self.set_minor_locator(mticker.LogLocator(s.base, s.subs))
-        elif scale == 'symlog':
-            s = self._scale
-            self.set_minor_locator(
-                mticker.SymmetricalLogLocator(s._transform, s.subs))
-        elif scale == 'asinh':
-            s = self._scale
-            self.set_minor_locator(
-                    mticker.AsinhLocator(s.linear_width, base=s._base,
-                                         subs=s._subs))
-        elif scale == 'logit':
-            self.set_minor_locator(mticker.LogitLocator(minor=True))
-        else:
-            self.set_minor_locator(mticker.AutoMinorLocator())
-
-    def minorticks_off(self):
-        """Remove minor ticks from the Axis."""
-        self.set_minor_locator(mticker.NullLocator())
+        # Restore the lazy tick lists.
+        try:
+            del self.majorTicks
+        except AttributeError:
+            pass
+        try:
+            del self.minorTicks
+        except AttributeError:
+            pass
+        try:
+            self.set_clip_path(self.axes.patch)
+        except AttributeError:
+            pass
 
     def set_tick_params(self, which='major', reset=False, **kwargs):
         """
@@ -1075,12 +899,6 @@ class Axis(martist.Artist):
 
         For documentation of keyword arguments, see
         :meth:`matplotlib.axes.Axes.tick_params`.
-
-        See Also
-        --------
-        .Axis.get_tick_params
-            View the current style settings for ticks, ticklabels, and
-            gridlines.
         """
         _api.check_in_list(['major', 'minor', 'both'], which=which)
         kwtrans = self._translate_tick_params(kwargs)
@@ -1098,11 +916,11 @@ class Axis(martist.Artist):
         else:
             if which in ['major', 'both']:
                 self._major_tick_kw.update(kwtrans)
-                for tick in self._existing_ticks(major=True):
+                for tick in self.majorTicks:
                     tick._apply_params(**kwtrans)
             if which in ['minor', 'both']:
                 self._minor_tick_kw.update(kwtrans)
-                for tick in self._existing_ticks(major=False):
+                for tick in self.minorTicks:
                     tick._apply_params(**kwtrans)
             # labelOn and labelcolor also apply to the offset text.
             if 'label1On' in kwtrans or 'label2On' in kwtrans:
@@ -1114,62 +932,8 @@ class Axis(martist.Artist):
 
         self.stale = True
 
-    def get_tick_params(self, which='major'):
-        """
-        Get appearance parameters for ticks, ticklabels, and gridlines.
-
-        .. versionadded:: 3.7
-
-        Parameters
-        ----------
-        which : {'major', 'minor'}, default: 'major'
-            The group of ticks for which the parameters are retrieved.
-
-        Returns
-        -------
-        dict
-            Properties for styling tick elements added to the axis.
-
-        Notes
-        -----
-        This method returns the appearance parameters for styling *new*
-        elements added to this axis and may be different from the values
-        on current elements if they were modified directly by the user
-        (e.g., via ``set_*`` methods on individual tick objects).
-
-        Examples
-        --------
-        ::
-
-            >>> ax.yaxis.set_tick_params(labelsize=30, labelcolor='red',
-            ...                          direction='out', which='major')
-            >>> ax.yaxis.get_tick_params(which='major')
-            {'direction': 'out',
-            'left': True,
-            'right': False,
-            'labelleft': True,
-            'labelright': False,
-            'gridOn': False,
-            'labelsize': 30,
-            'labelcolor': 'red'}
-            >>> ax.yaxis.get_tick_params(which='minor')
-            {'left': True,
-            'right': False,
-            'labelleft': True,
-            'labelright': False,
-            'gridOn': False}
-
-
-        """
-        _api.check_in_list(['major', 'minor'], which=which)
-        if which == 'major':
-            return self._translate_tick_params(
-                self._major_tick_kw, reverse=True
-            )
-        return self._translate_tick_params(self._minor_tick_kw, reverse=True)
-
-    @classmethod
-    def _translate_tick_params(cls, kw, reverse=False):
+    @staticmethod
+    def _translate_tick_params(kw):
         """
         Translate the kwargs supported by `.Axis.set_tick_params` to kwargs
         supported by `.Tick._apply_params`.
@@ -1180,20 +944,17 @@ class Axis(martist.Artist):
 
         Returns a new dict of translated kwargs.
 
-        Note: Use reverse=True to translate from those supported by
-        `.Tick._apply_params` back to those supported by
-        `.Axis.set_tick_params`.
+        Note: The input *kwargs* are currently modified, but that's ok for
+        the only caller.
         """
-        kw_ = {**kw}
-
         # The following lists may be moved to a more accessible location.
         allowed_keys = [
             'size', 'width', 'color', 'tickdir', 'pad',
-            'labelsize', 'labelcolor', 'labelfontfamily', 'zorder', 'gridOn',
+            'labelsize', 'labelcolor', 'zorder', 'gridOn',
             'tick1On', 'tick2On', 'label1On', 'label2On',
             'length', 'direction', 'left', 'bottom', 'right', 'top',
             'labelleft', 'labelbottom', 'labelright', 'labeltop',
-            'labelrotation', 'labelrotation_mode',
+            'labelrotation',
             *_gridline_param_names]
 
         keymap = {
@@ -1201,7 +962,6 @@ class Axis(martist.Artist):
             'length': 'size',
             'direction': 'tickdir',
             'rotation': 'labelrotation',
-            'rotation_mode': 'labelrotation_mode',
             'left': 'tick1On',
             'bottom': 'tick1On',
             'right': 'tick2On',
@@ -1211,38 +971,25 @@ class Axis(martist.Artist):
             'labelright': 'label2On',
             'labeltop': 'label2On',
         }
-        if reverse:
-            kwtrans = {}
-            is_x_axis = cls.axis_name == 'x'
-            y_axis_keys = ['left', 'right', 'labelleft', 'labelright']
-            for oldkey, newkey in keymap.items():
-                if newkey in kw_:
-                    if is_x_axis and oldkey in y_axis_keys:
-                        continue
-                    else:
-                        kwtrans[oldkey] = kw_.pop(newkey)
-        else:
-            kwtrans = {
-                newkey: kw_.pop(oldkey)
-                for oldkey, newkey in keymap.items() if oldkey in kw_
-            }
-        if 'colors' in kw_:
-            c = kw_.pop('colors')
+        kwtrans = {newkey: kw.pop(oldkey)
+                   for oldkey, newkey in keymap.items() if oldkey in kw}
+        if 'colors' in kw:
+            c = kw.pop('colors')
             kwtrans['color'] = c
             kwtrans['labelcolor'] = c
         # Maybe move the checking up to the caller of this method.
-        for key in kw_:
+        for key in kw:
             if key not in allowed_keys:
                 raise ValueError(
                     "keyword %s is not recognized; valid keywords are %s"
                     % (key, allowed_keys))
-        kwtrans.update(kw_)
+        kwtrans.update(kw)
         return kwtrans
 
-    def set_clip_path(self, path, transform=None):
-        super().set_clip_path(path, transform)
-        for child in self._existing_ticks():
-            child.set_clip_path(path, transform)
+    def set_clip_path(self, clippath, transform=None):
+        super().set_clip_path(clippath, transform)
+        for child in self.majorTicks + self.minorTicks:
+            child.set_clip_path(clippath, transform)
         self.stale = True
 
     def get_view_interval(self):
@@ -1337,7 +1084,8 @@ class Axis(martist.Artist):
             Whether to turn on autoscaling of the x-axis. True turns on, False
             turns off, None leaves unchanged.
         """
-        name = self._get_axis_name()
+        name, = [name for name, axis in self.axes._axis_map.items()
+                 if axis is self]  # The axis name.
 
         self.axes._process_unit_info([(name, (v0, v1))], convert=False)
         v0 = self.axes._validate_converted_limits(v0, self.convert_units)
@@ -1375,22 +1123,20 @@ class Axis(martist.Artist):
 
         self.set_view_interval(v0, v1, ignore=True)
         # Mark viewlims as no longer stale without triggering an autoscale.
-        for ax in self._get_shared_axes():
+        for ax in self.axes._shared_axes[name].get_siblings(self.axes):
             ax._stale_viewlims[name] = False
-        self._set_autoscale_on(auto)
+        if auto is not None:
+            self._set_autoscale_on(bool(auto))
 
         if emit:
             self.axes.callbacks.process(f"{name}lim_changed", self.axes)
-            # Call all of the other Axes that are shared with this one
-            for other in self._get_shared_axes():
-                if other is self.axes:
-                    continue
-                other._axis_map[name]._set_lim(v0, v1, emit=False, auto=auto)
-                if emit:
-                    other.callbacks.process(f"{name}lim_changed", other)
-                if ((other_fig := other.get_figure(root=False)) !=
-                        self.get_figure(root=False)):
-                    other_fig.canvas.draw_idle()
+            # Call all of the other axes that are shared with this one
+            for other in self.axes._shared_axes[name].get_siblings(self.axes):
+                if other is not self.axes:
+                    other._axis_map[name]._set_lim(
+                        v0, v1, emit=False, auto=auto)
+                    if other.figure != self.figure:
+                        other.figure.canvas.draw_idle()
 
         self.stale = True
         return v0, v1
@@ -1398,70 +1144,48 @@ class Axis(martist.Artist):
     def _set_artist_props(self, a):
         if a is None:
             return
-        a.set_figure(self.get_figure(root=False))
+        a.set_figure(self.figure)
 
-    @staticmethod
-    def _tick_group_visible(kw):
-        """
-        Check if any of the tick group components are visible.
-        Takes in self._major_tick_kw or self._minor_tick_kw.
-        """
-        return (kw.get('tick1On') is not False or
-                kw.get('tick2On') is not False or
-                kw.get('label1On') is not False or
-                kw.get('label2On') is not False or
-                kw.get('gridOn') is not False)
+    def get_ticklabel_extents(self, renderer):
+        """Get the extents of the tick labels on either side of the axes."""
+        ticks_to_draw = self._update_ticks()
+        tlb1, tlb2 = self._get_ticklabel_bboxes(ticks_to_draw, renderer)
+        if len(tlb1):
+            bbox1 = mtransforms.Bbox.union(tlb1)
+        else:
+            bbox1 = mtransforms.Bbox.from_extents(0, 0, 0, 0)
+        if len(tlb2):
+            bbox2 = mtransforms.Bbox.union(tlb2)
+        else:
+            bbox2 = mtransforms.Bbox.from_extents(0, 0, 0, 0)
+        return bbox1, bbox2
 
     def _update_ticks(self):
         """
         Update ticks (position and labels) using the current data interval of
         the axes.  Return the list of ticks that will be drawn.
         """
-        # Check if major ticks should be computed.
-        # Skip if using NullLocator or if all visible components are off.
-        if (self._tick_group_visible(self._major_tick_kw)
-                and not isinstance(self.get_major_locator(), NullLocator)):
-            major_locs = self.get_majorticklocs()
-            major_labels = self.major.formatter.format_ticks(major_locs)
-            major_ticks = self.get_major_ticks(len(major_locs))
-            for tick, loc, label in zip(major_ticks, major_locs, major_labels):
-                tick.update_position(loc)
-                tick.label1.set_text(label)
-                tick.label2.set_text(label)
-        else:
-            major_ticks = []
-
-        # Check if minor ticks should be computed.
-        if (self._tick_group_visible(self._minor_tick_kw)
-                and not isinstance(self.get_minor_locator(), NullLocator)):
-            minor_locs = self.get_minorticklocs()
-            minor_labels = self.minor.formatter.format_ticks(minor_locs)
-            minor_ticks = self.get_minor_ticks(len(minor_locs))
-            for tick, loc, label in zip(minor_ticks, minor_locs, minor_labels):
-                tick.update_position(loc)
-                tick.label1.set_text(label)
-                tick.label2.set_text(label)
-        else:
-            minor_ticks = []
-
+        major_locs = self.get_majorticklocs()
+        major_labels = self.major.formatter.format_ticks(major_locs)
+        major_ticks = self.get_major_ticks(len(major_locs))
+        self.major.formatter.set_locs(major_locs)
+        for tick, loc, label in zip(major_ticks, major_locs, major_labels):
+            tick.update_position(loc)
+            tick.set_label1(label)
+            tick.set_label2(label)
+        minor_locs = self.get_minorticklocs()
+        minor_labels = self.minor.formatter.format_ticks(minor_locs)
+        minor_ticks = self.get_minor_ticks(len(minor_locs))
+        self.minor.formatter.set_locs(minor_locs)
+        for tick, loc, label in zip(minor_ticks, minor_locs, minor_labels):
+            tick.update_position(loc)
+            tick.set_label1(label)
+            tick.set_label2(label)
         ticks = [*major_ticks, *minor_ticks]
-        if not ticks:
-            return []
 
         view_low, view_high = self.get_view_interval()
         if view_low > view_high:
             view_low, view_high = view_high, view_low
-
-        if (hasattr(self, "axes") and self.axes.name == '3d'
-                and mpl.rcParams['axes3d.automargin']):
-            # In mpl3.8, the margin was 1/48. Due to the change in automargin
-            # behavior in mpl3.9, we need to adjust this to compensate for a
-            # zoom factor of 2/48, giving us a 23/24 modifier. So the new
-            # margin is 0.019965277777777776 = 1/48*23/24.
-            margin = 0.019965277777777776
-            delta = view_high - view_low
-            view_high = view_high - delta * margin
-            view_low = view_low + delta * margin
 
         interval_t = self.get_transform().transform([view_low, view_high])
 
@@ -1482,13 +1206,11 @@ class Axis(martist.Artist):
     def _get_ticklabel_bboxes(self, ticks, renderer):
         """Return lists of bboxes for ticks' label1's and label2's."""
         return ([tick.label1.get_window_extent(renderer)
-                 for tick in ticks
-                 if tick.label1.get_visible() and tick.label1.get_in_layout()],
+                 for tick in ticks if tick.label1.get_visible()],
                 [tick.label2.get_window_extent(renderer)
-                 for tick in ticks
-                 if tick.label2.get_visible() and tick.label2.get_in_layout()])
+                 for tick in ticks if tick.label2.get_visible()])
 
-    def get_tightbbox(self, renderer=None, *, for_layout_only=False):
+    def get_tightbbox(self, renderer, *, for_layout_only=False):
         """
         Return a bounding box that encloses the axis. It only accounts
         tick labels, axis label, and offsetText.
@@ -1498,10 +1220,9 @@ class Axis(martist.Artist):
         collapsed to near zero.  This allows tight/constrained_layout to ignore
         too-long labels when doing their layout.
         """
-        if not self.get_visible() or for_layout_only and not self.get_in_layout():
+        if not self.get_visible():
             return
-        if renderer is None:
-            renderer = self.get_figure(root=True)._get_renderer()
+
         ticks_to_draw = self._update_ticks()
 
         self._update_label_position(renderer)
@@ -1532,7 +1253,8 @@ class Axis(martist.Artist):
                     bb.y0 = (bb.y0 + bb.y1) / 2 - 0.5
                     bb.y1 = bb.y0 + 1.0
             bboxes.append(bb)
-        bboxes = [b for b in bboxes if b._is_finite()]
+        bboxes = [b for b in bboxes
+                  if 0 < b.width < np.inf and 0 < b.height < np.inf]
         if bboxes:
             return mtransforms.Bbox.union(bboxes)
         else:
@@ -1547,7 +1269,7 @@ class Axis(martist.Artist):
         return max(values, default=0)
 
     @martist.allow_rasterization
-    def draw(self, renderer):
+    def draw(self, renderer, *args, **kwargs):
         # docstring inherited
 
         if not self.get_visible():
@@ -1560,8 +1282,12 @@ class Axis(martist.Artist):
         for tick in ticks_to_draw:
             tick.draw(renderer)
 
-        # Shift label away from axes to avoid overlapping ticklabels.
+        # Scale up the axis label box to also find the neighbors, not just the
+        # tick labels that actually overlap.  We need a *copy* of the axis
+        # label box because we don't want to scale the actual bbox.
+
         self._update_label_position(renderer)
+
         self.label.draw(renderer)
 
         self._update_offset_text_position(tlb1, tlb2)
@@ -1572,37 +1298,13 @@ class Axis(martist.Artist):
         self.stale = False
 
     def get_gridlines(self):
-        """
-        Return this Axis' grid lines as a list of `.Line2D`.
-
-        .. warning::
-
-            Ticks and their constituent parts, including grid lines, are not
-            persistent. Various operations can create, delete, and modify the tick
-            instances; see :ref:`axes-tick-objects`.
-
-            You should generally use `.Axis.set_tick_params` / `.Axis.get_tick_params`
-            to define and query grid styling; see :ref:`axes-ticks-styling`.
-        """
+        r"""Return this Axis' grid lines as a list of `.Line2D`\s."""
         ticks = self.get_major_ticks()
         return cbook.silent_list('Line2D gridline',
                                  [tick.gridline for tick in ticks])
 
-    def set_label(self, s):
-        """Assigning legend labels is not supported. Raises RuntimeError."""
-        raise RuntimeError(
-            "A legend label cannot be assigned to an Axis. Did you mean to "
-            "set the axis label via set_label_text()?")
-
     def get_label(self):
-        """
-        [*Discouraged*] Return the axis label as a Text instance.
-
-        .. admonition:: Discouraged
-
-           This overrides `.Artist.get_label`, which is for legend labels, with a new
-           semantic. It is recommended to use the attribute ``Axis.label`` instead.
-        """
+        """Return the axis label as a Text instance."""
         return self.label
 
     def get_offset_text(self):
@@ -1611,41 +1313,17 @@ class Axis(martist.Artist):
 
     def get_pickradius(self):
         """Return the depth of the axis used by the picker."""
-        return self._pickradius
+        return self.pickradius
 
     def get_majorticklabels(self):
-        """
-        Return this Axis' major tick labels, as a list of `~.text.Text`.
-
-        .. warning::
-
-            Ticks and their constituent parts, including tick labels, are not
-            persistent. Various operations can create, delete, and modify the tick
-            instances; see :ref:`axes-tick-objects`.
-
-            You should generally use `.Axis.set_tick_params` / `.Axis.get_tick_params`
-            to define and query tick styling; see :ref:`axes-ticks-styling`.
-        """
-        self._update_ticks()
+        """Return this Axis' major tick labels, as a list of `~.text.Text`."""
         ticks = self.get_major_ticks()
         labels1 = [tick.label1 for tick in ticks if tick.label1.get_visible()]
         labels2 = [tick.label2 for tick in ticks if tick.label2.get_visible()]
         return labels1 + labels2
 
     def get_minorticklabels(self):
-        """
-        Return this Axis' minor tick labels, as a list of `~.text.Text`.
-
-        .. warning::
-
-            Ticks and their constituent parts, including tick labels, are not
-            persistent. Various operations can create, delete, and modify the tick
-            instances; see :ref:`axes-tick-objects`.
-
-            You should generally use `.Axis.set_tick_params` / `.Axis.get_tick_params`
-            to define and query tick styling; see :ref:`axes-ticks-styling`.
-        """
-        self._update_ticks()
+        """Return this Axis' minor tick labels, as a list of `~.text.Text`."""
         ticks = self.get_minor_ticks()
         labels1 = [tick.label1 for tick in ticks if tick.label1.get_visible()]
         labels2 = [tick.label2 for tick in ticks if tick.label2.get_visible()]
@@ -1654,15 +1332,6 @@ class Axis(martist.Artist):
     def get_ticklabels(self, minor=False, which=None):
         """
         Get this Axis' tick labels.
-
-        .. warning::
-
-            Ticks and their constituent parts, including tick labels, are not
-            persistent. Various operations can create, delete, and modify the tick
-            instances; see :ref:`axes-tick-objects`.
-
-            You should generally use `.Axis.set_tick_params` / `.Axis.get_tick_params`
-            to define and query tick styling; see :ref:`axes-ticks-styling`.
 
         Parameters
         ----------
@@ -1677,6 +1346,13 @@ class Axis(martist.Artist):
         Returns
         -------
         list of `~matplotlib.text.Text`
+
+        Notes
+        -----
+        The tick label strings are not populated until a ``draw`` method has
+        been called.
+
+        See also: `~.pyplot.draw` and `~.FigureCanvasBase.draw`.
         """
         if which is not None:
             if which == 'minor':
@@ -1692,18 +1368,7 @@ class Axis(martist.Artist):
         return self.get_majorticklabels()
 
     def get_majorticklines(self):
-        """
-        Return this Axis' major tick lines as a list of `.Line2D`.
-
-        .. warning::
-
-            Ticks and their constituent parts, including tick lines, are not
-            persistent. Various operations can create, delete, and modify the tick
-            instances; see :ref:`axes-tick-objects`.
-
-            You should generally use `.Axis.set_tick_params` / `.Axis.get_tick_params`
-            to define and query tick styling; see :ref:`axes-ticks-styling`.
-        """
+        r"""Return this Axis' major tick lines as a list of `.Line2D`\s."""
         lines = []
         ticks = self.get_major_ticks()
         for tick in ticks:
@@ -1712,18 +1377,7 @@ class Axis(martist.Artist):
         return cbook.silent_list('Line2D ticklines', lines)
 
     def get_minorticklines(self):
-        """
-        Return this Axis' minor tick lines as a list of `.Line2D`.
-
-        .. warning::
-
-            Ticks and their constituent parts, including tick lines, are not
-            persistent. Various operations can create, delete, and modify the tick
-            instances; see :ref:`axes-tick-objects`.
-
-            You should generally use `.Axis.set_tick_params` / `.Axis.get_tick_params`
-            to define and query tick styling; see :ref:`axes-ticks-styling`.
-        """
+        r"""Return this Axis' minor tick lines as a list of `.Line2D`\s."""
         lines = []
         ticks = self.get_minor_ticks()
         for tick in ticks:
@@ -1732,18 +1386,7 @@ class Axis(martist.Artist):
         return cbook.silent_list('Line2D ticklines', lines)
 
     def get_ticklines(self, minor=False):
-        """
-        Return this Axis' tick lines as a list of `.Line2D`.
-
-        .. warning::
-
-            Ticks and their constituent parts, including tick lines, are not
-            persistent. Various operations can create, delete, and modify the tick
-            instances; see :ref:`axes-tick-objects`.
-
-            You should generally use `.Axis.set_tick_params` / `.Axis.get_tick_params`
-            to define and query tick styling; see :ref:`axes-ticks-styling`.
-        """
+        r"""Return this Axis' tick lines as a list of `.Line2D`\s."""
         if minor:
             return self.get_minorticklines()
         return self.get_majorticklines()
@@ -1771,27 +1414,12 @@ class Axis(martist.Artist):
         return minor_locs
 
     def get_ticklocs(self, *, minor=False):
-        """
-        Return this Axis' tick locations in data coordinates.
-
-        The locations are not clipped to the current axis limits and hence
-        may contain locations that are not visible in the output.
-
-        Parameters
-        ----------
-        minor : bool, default: False
-            True to return the minor tick directions,
-            False to return the major tick directions.
-
-        Returns
-        -------
-        array of tick locations
-        """
+        """Return this Axis' tick locations in data coordinates."""
         return self.get_minorticklocs() if minor else self.get_majorticklocs()
 
     def get_ticks_direction(self, minor=False):
         """
-        Return an array of this Axis' tick directions.
+        Get the tick directions as a numpy array
 
         Parameters
         ----------
@@ -1801,7 +1429,7 @@ class Axis(martist.Artist):
 
         Returns
         -------
-        array of tick directions
+        numpy array of tick directions
         """
         if minor:
             return np.array(
@@ -1840,14 +1468,6 @@ class Axis(martist.Artist):
         dest.tick1line.update_from(src.tick1line)
         dest.tick2line.update_from(src.tick2line)
         dest.gridline.update_from(src.gridline)
-        dest.update_from(src)
-        dest._loc = src._loc
-        dest._size = src._size
-        dest._width = src._width
-        dest._base_pad = src._base_pad
-        dest._labelrotation = src._labelrotation
-        dest._zorder = src._zorder
-        dest._tickdir = src._tickdir
 
     def get_label_text(self):
         """Get the text of the label."""
@@ -1870,20 +1490,7 @@ class Axis(martist.Artist):
         return self.minor.formatter
 
     def get_major_ticks(self, numticks=None):
-        r"""
-        Return the list of major `.Tick`\s.
-
-        .. warning::
-
-            Ticks are not guaranteed to be persistent. Various operations
-            can create, delete and modify the Tick instances. There is an
-            imminent risk that changes to individual ticks will not
-            survive if you work on the figure further (including also
-            panning/zooming on a displayed figure).
-
-            Working on the individual ticks is a method of last resort.
-            Use `.set_tick_params` instead if possible.
-        """
+        r"""Return the list of major `.Tick`\s."""
         if numticks is None:
             numticks = len(self.get_majorticklocs())
 
@@ -1896,20 +1503,7 @@ class Axis(martist.Artist):
         return self.majorTicks[:numticks]
 
     def get_minor_ticks(self, numticks=None):
-        r"""
-        Return the list of minor `.Tick`\s.
-
-        .. warning::
-
-            Ticks are not guaranteed to be persistent. Various operations
-            can create, delete and modify the Tick instances. There is an
-            imminent risk that changes to individual ticks will not
-            survive if you work on the figure further (including also
-            panning/zooming on a displayed figure).
-
-            Working on the individual ticks is a method of last resort.
-            Use `.set_tick_params` instead if possible.
-        """
+        r"""Return the list of minor `.Tick`\s."""
         if numticks is None:
             numticks = len(self.get_minorticklocs())
 
@@ -1921,6 +1515,7 @@ class Axis(martist.Artist):
 
         return self.minorTicks[:numticks]
 
+    @_api.rename_parameter("3.5", "b", "visible")
     def grid(self, visible=None, which='major', **kwargs):
         """
         Configure the grid lines.
@@ -1937,7 +1532,7 @@ class Axis(martist.Artist):
         which : {'major', 'minor', 'both'}
             The grid lines to apply the changes on.
 
-        **kwargs : `~matplotlib.lines.Line2D` properties
+        **kwargs : `.Line2D` properties
             Define the line properties of the grid, e.g.::
 
                 grid(color='r', linestyle='-', linewidth=2)
@@ -1966,20 +1561,16 @@ class Axis(martist.Artist):
     def update_units(self, data):
         """
         Introspect *data* for units converter and update the
-        ``axis.get_converter`` instance if necessary. Return *True*
+        axis.converter instance if necessary. Return *True*
         if *data* is registered for unit conversion.
         """
-        if not self._converter_is_explicit:
-            converter = munits.registry.get_converter(data)
-        else:
-            converter = self._converter
-
+        converter = munits.registry.get_converter(data)
         if converter is None:
             return False
 
-        neednew = self._converter != converter
-        self._set_converter(converter)
-        default = self._converter.default_units(data, self)
+        neednew = self.converter != converter
+        self.converter = converter
+        default = self.converter.default_units(data, self)
         if default is not None and self.units is None:
             self.set_units(default)
 
@@ -1993,10 +1584,10 @@ class Axis(martist.Artist):
         Check the axis converter for the stored units to see if the
         axis info needs to be updated.
         """
-        if self._converter is None:
+        if self.converter is None:
             return
 
-        info = self._converter.axisinfo(self.units, self)
+        info = self.converter.axisinfo(self.units, self)
 
         if info is None:
             return
@@ -2023,61 +1614,24 @@ class Axis(martist.Artist):
         self.set_default_intervals()
 
     def have_units(self):
-        return self._converter is not None or self.units is not None
+        return self.converter is not None or self.units is not None
 
     def convert_units(self, x):
         # If x is natively supported by Matplotlib, doesn't need converting
         if munits._is_natively_supported(x):
             return x
 
-        if self._converter is None:
-            self._set_converter(munits.registry.get_converter(x))
+        if self.converter is None:
+            self.converter = munits.registry.get_converter(x)
 
-        if self._converter is None:
+        if self.converter is None:
             return x
         try:
-            ret = self._converter.convert(x, self.units, self)
+            ret = self.converter.convert(x, self.units, self)
         except Exception as e:
             raise munits.ConversionError('Failed to convert value(s) to axis '
                                          f'units: {x!r}') from e
         return ret
-
-    def get_converter(self):
-        """
-        Get the unit converter for axis.
-
-        Returns
-        -------
-        `~matplotlib.units.ConversionInterface` or None
-        """
-        return self._converter
-
-    def set_converter(self, converter):
-        """
-        Set the unit converter for axis.
-
-        Parameters
-        ----------
-        converter : `~matplotlib.units.ConversionInterface`
-        """
-        self._set_converter(converter)
-        self._converter_is_explicit = True
-
-    def _set_converter(self, converter):
-        if self._converter is converter or self._converter == converter:
-            return
-        if self._converter_is_explicit:
-            raise RuntimeError("Axis already has an explicit converter set")
-        elif (
-            self._converter is not None and
-            not isinstance(converter, type(self._converter)) and
-            not isinstance(self._converter, type(converter))
-        ):
-            _api.warn_external(
-                "This axis already has a converter set and "
-                "is updating to a potentially incompatible converter"
-            )
-        self._converter = converter
 
     def set_units(self, u):
         """
@@ -2093,10 +1647,20 @@ class Axis(martist.Artist):
         """
         if u == self.units:
             return
-        for axis in self._get_shared_axis():
+        for name, axis in self.axes._axis_map.items():
+            if self is axis:
+                shared = [
+                    getattr(ax, f"{name}axis")
+                    for ax
+                    in self.axes._shared_axes[name].get_siblings(self.axes)]
+                break
+        else:
+            shared = [self]
+        for axis in shared:
             axis.units = u
             axis._update_axisinfo()
             axis.callbacks.process('units')
+            axis.callbacks.process('units finalize')
             axis.stale = True
 
     def get_units(self):
@@ -2113,13 +1677,6 @@ class Axis(martist.Artist):
             Text string.
         fontdict : dict
             Text properties.
-
-            .. admonition:: Discouraged
-
-               The use of *fontdict* is discouraged. Parameters should be passed as
-               individual keyword arguments or using dictionary-unpacking
-               ``set_label_text(..., **fontdict)``.
-
         **kwargs
             Merged into fontdict.
         """
@@ -2184,9 +1741,7 @@ class Axis(martist.Artist):
 
         if (isinstance(formatter, mticker.FixedFormatter)
                 and len(formatter.seq) > 0
-                and not isinstance(level.locator, mticker.FixedLocator)
-                and not (hasattr(level.locator, 'base') and
-                         isinstance(level.locator.base, mticker.FixedLocator))):
+                and not isinstance(level.locator, mticker.FixedLocator)):
             _api.warn_external('FixedFormatter should only be used together '
                                'with FixedLocator')
 
@@ -2237,33 +1792,24 @@ class Axis(martist.Artist):
 
         Parameters
         ----------
-        pickradius : float
-            The acceptance radius for containment tests.
-            See also `.Axis.contains`.
+        pickradius :  float
         """
-        if not isinstance(pickradius, Real) or pickradius < 0:
-            raise ValueError("pick radius should be a distance")
-        self._pickradius = pickradius
+        self.pickradius = pickradius
 
-    pickradius = property(
-        get_pickradius, set_pickradius, doc="The acceptance radius for "
-        "containment tests. See also `.Axis.contains`.")
-
-    # Helper for set_ticklabels. Defining it here makes it picklable.
+    # Helper for set_ticklabels. Defining it here makes it pickleable.
     @staticmethod
     def _format_with_dict(tickd, x, pos):
         return tickd.get(x, "")
 
-    def set_ticklabels(self, labels, *, minor=False, fontdict=None, **kwargs):
+    def set_ticklabels(self, ticklabels, *, minor=False, **kwargs):
         r"""
-        [*Discouraged*] Set this Axis' tick labels with list of string labels.
+        Set the text values of the tick labels.
 
         .. admonition:: Discouraged
 
-            The use of this method is discouraged, because of the dependency on
-            tick positions. In most cases, you'll want to use
-            ``Axes.set_[x/y/z]ticks(positions, labels)`` or ``Axis.set_ticks``
-            instead.
+            The use of this method is discouraged, because of the dependency
+            on tick positions. In most cases, you'll want to use
+            ``set_[x/y]ticks(positions, labels)`` instead.
 
             If you are using this method, you should always fix the tick
             positions before, e.g. by using `.Axis.set_ticks` or by explicitly
@@ -2272,46 +1818,14 @@ class Axis(martist.Artist):
 
         Parameters
         ----------
-        labels : sequence of str or of `.Text`\s
+        ticklabels : sequence of str or of `.Text`\s
             Texts for labeling each tick location in the sequence set by
-            `.Axis.set_ticks`; the number of labels must match the number of locations.
-            The labels are used as is, via a `.FixedFormatter` (without further
-            formatting).
-
+            `.Axis.set_ticks`; the number of labels must match the number of
+            locations.
         minor : bool
             If True, set minor ticks instead of major ticks.
-
-        fontdict : dict, optional
-
-            .. admonition:: Discouraged
-
-               The use of *fontdict* is discouraged. Parameters should be passed as
-               individual keyword arguments or using dictionary-unpacking
-               ``set_ticklabels(..., **fontdict)``.
-
-            A dictionary controlling the appearance of the ticklabels.
-            The default *fontdict* is::
-
-               {'fontsize': rcParams['axes.titlesize'],
-                'fontweight': rcParams['axes.titleweight'],
-                'verticalalignment': 'baseline',
-                'horizontalalignment': loc}
-
         **kwargs
             Text properties.
-
-            .. warning::
-
-                This only sets the properties of the current ticks, which is
-                only sufficient for static plots.
-
-                Ticks are not guaranteed to be persistent. Various operations
-                can create, delete and modify the Tick instances. There is an
-                imminent risk that these settings can get lost if you work on
-                the figure further (including also panning/zooming on a
-                displayed figure).
-
-                Use `.set_tick_params` instead if possible.
 
         Returns
         -------
@@ -2320,54 +1834,37 @@ class Axis(martist.Artist):
             ``tick.label2`` if it is visible, in that order.
         """
         try:
-            labels = [t.get_text() if hasattr(t, 'get_text') else t
-                      for t in labels]
+            ticklabels = [t.get_text() if hasattr(t, 'get_text') else t
+                          for t in ticklabels]
         except TypeError:
-            raise TypeError(f"{labels=!r} must be a sequence") from None
+            raise TypeError(f"{ticklabels:=} must be a sequence") from None
         locator = (self.get_minor_locator() if minor
                    else self.get_major_locator())
-        if not labels:
-            formatter = mticker.NullFormatter()
-        elif (isinstance(locator, mticker.FixedLocator) or
-              (hasattr(locator, 'base') and
-               isinstance(locator.base, mticker.FixedLocator))):
-            # Also handles locators that wrap a FixedLocator (e.g. RadialLocator).
-            fixed_locator = (locator if isinstance(locator, mticker.FixedLocator)
-                             else locator.base)
-            # Passing [] as a list of labels is often used as a way to
-            # remove all tick labels, so only error for > 0 labels
-            if len(fixed_locator.locs) != len(labels) and len(labels) != 0:
+        if isinstance(locator, mticker.FixedLocator):
+            # Passing [] as a list of ticklabels is often used as a way to
+            # remove all tick labels, so only error for > 0 ticklabels
+            if len(locator.locs) != len(ticklabels) and len(ticklabels) != 0:
                 raise ValueError(
                     "The number of FixedLocator locations"
-                    f" ({len(fixed_locator.locs)}), usually from a call to"
+                    f" ({len(locator.locs)}), usually from a call to"
                     " set_ticks, does not match"
-                    f" the number of labels ({len(labels)}).")
-            tickd = {loc: lab for loc, lab in zip(fixed_locator.locs, labels)}
+                    f" the number of ticklabels ({len(ticklabels)}).")
+            tickd = {loc: lab for loc, lab in zip(locator.locs, ticklabels)}
             func = functools.partial(self._format_with_dict, tickd)
             formatter = mticker.FuncFormatter(func)
         else:
-            _api.warn_external(
-                 "set_ticklabels() should only be used with a fixed number of "
-                 "ticks, i.e. after set_ticks() or using a FixedLocator. "
-                 "Otherwise, ticks may be mislabeled.")
-            formatter = mticker.FixedFormatter(labels)
+            formatter = mticker.FixedFormatter(ticklabels)
 
-        with warnings.catch_warnings():
-            warnings.filterwarnings(
-                "ignore",
-                message="FixedFormatter should only be used together with FixedLocator")
-            if minor:
-                self.set_minor_formatter(formatter)
-                locs = self.get_minorticklocs()
-                ticks = self.get_minor_ticks(len(locs))
-            else:
-                self.set_major_formatter(formatter)
-                locs = self.get_majorticklocs()
-                ticks = self.get_major_ticks(len(locs))
+        if minor:
+            self.set_minor_formatter(formatter)
+            locs = self.get_minorticklocs()
+            ticks = self.get_minor_ticks(len(locs))
+        else:
+            self.set_major_formatter(formatter)
+            locs = self.get_majorticklocs()
+            ticks = self.get_major_ticks(len(locs))
 
         ret = []
-        if fontdict is not None:
-            kwargs.update(fontdict)
         for pos, (loc, tick) in enumerate(zip(locs, ticks)):
             tick.update_position(loc)
             tick_label = formatter(loc, pos)
@@ -2386,63 +1883,99 @@ class Axis(martist.Artist):
         self.stale = True
         return ret
 
+    # Wrapper around set_ticklabels used to generate Axes.set_x/ytickabels; can
+    # go away once the API of Axes.set_x/yticklabels becomes consistent.
+    def _set_ticklabels(self, labels, *, fontdict=None, minor=False, **kwargs):
+        """
+        Set this Axis' labels with list of string labels.
+
+        .. warning::
+            This method should only be used after fixing the tick positions
+            using `.Axis.set_ticks`. Otherwise, the labels may end up in
+            unexpected positions.
+
+        Parameters
+        ----------
+        labels : list of str
+            The label texts.
+
+        fontdict : dict, optional
+            A dictionary controlling the appearance of the ticklabels.
+            The default *fontdict* is::
+
+               {'fontsize': rcParams['axes.titlesize'],
+                'fontweight': rcParams['axes.titleweight'],
+                'verticalalignment': 'baseline',
+                'horizontalalignment': loc}
+
+        minor : bool, default: False
+            Whether to set the minor ticklabels rather than the major ones.
+
+        Returns
+        -------
+        list of `.Text`
+            The labels.
+
+        Other Parameters
+        ----------------
+        **kwargs : `~.text.Text` properties.
+        """
+        if fontdict is not None:
+            kwargs.update(fontdict)
+        return self.set_ticklabels(labels, minor=minor, **kwargs)
+
     def _set_tick_locations(self, ticks, *, minor=False):
         # see docstring of set_ticks
 
         # XXX if the user changes units, the information will be lost here
         ticks = self.convert_units(ticks)
-        locator = mticker.FixedLocator(ticks)  # validate ticks early.
+        for name, axis in self.axes._axis_map.items():
+            if self is axis:
+                shared = [
+                    getattr(ax, f"{name}axis")
+                    for ax
+                    in self.axes._shared_axes[name].get_siblings(self.axes)]
+                break
+        else:
+            shared = [self]
         if len(ticks):
-            old_vmin, old_vmax = self.get_view_interval()
-            for axis in self._get_shared_axis():
+            for axis in shared:
                 # set_view_interval maintains any preexisting inversion.
                 axis.set_view_interval(min(ticks), max(ticks))
-            new_vmin, new_vmax = self.get_view_interval()
-            if old_vmin != new_vmin or old_vmax != new_vmax:
-                self.axes.callbacks.process(
-                    f"{self._get_axis_name()}lim_changed",
-                    self.axes,
-                )
         self.axes.stale = True
         if minor:
-            self.set_minor_locator(locator)
+            self.set_minor_locator(mticker.FixedLocator(ticks))
             return self.get_minor_ticks(len(ticks))
         else:
-            self.set_major_locator(locator)
+            self.set_major_locator(mticker.FixedLocator(ticks))
             return self.get_major_ticks(len(ticks))
 
     def set_ticks(self, ticks, labels=None, *, minor=False, **kwargs):
         """
-        Set this Axis' tick locations and optionally tick labels.
+        Set this Axis' tick locations and optionally labels.
 
         If necessary, the view limits of the Axis are expanded so that all
         given ticks are visible.
 
         Parameters
         ----------
-        ticks : 1D array-like
-            Array of tick locations (either floats or in axis units). The axis
-            `.Locator` is replaced by a `~.ticker.FixedLocator`.
-
-            Pass an empty list (``set_ticks([])``) to remove all ticks.
+        ticks : list of floats
+            List of tick locations.  The axis `.Locator` is replaced by a
+            `~.ticker.FixedLocator`.
 
             Some tick formatters will not label arbitrary tick positions;
             e.g. log formatters only label decade ticks by default. In
             such a case you can set a formatter explicitly on the axis
             using `.Axis.set_major_formatter` or provide formatted
             *labels* yourself.
-
         labels : list of str, optional
-            Tick labels for each location in *ticks*; must have the same length as
-            *ticks*. If set, the labels are used as is, via a `.FixedFormatter`.
-            If not set, the labels are generated using the axis tick `.Formatter`.
-
+            List of tick labels. If not set, the labels are generated with
+            the axis tick `.Formatter`.
         minor : bool, default: False
-            If ``False``, set only the major ticks; if ``True``, only the minor ticks.
-
+            If ``False``, set the major ticks; if ``True``, the minor ticks.
         **kwargs
-            `.Text` properties for the labels. Using these is only allowed if
-            you pass *labels*. In other cases, please use `~.Axes.tick_params`.
+            `.Text` properties for the labels. These take effect only if you
+            pass *labels*. In other cases, please use `~.Axes.tick_params`.
 
         Notes
         -----
@@ -2451,12 +1984,6 @@ class Axis(martist.Artist):
         other limits, you should set the limits explicitly after setting the
         ticks.
         """
-        if labels is None and kwargs:
-            first_key = next(iter(kwargs))
-            raise ValueError(
-                f"Incorrect use of keyword argument {first_key!r}. Keyword arguments "
-                "other than 'minor' modify the text labels and can only be used if "
-                "'labels' are passed as well.")
         result = self._set_tick_locations(ticks, minor=minor)
         if labels is not None:
             self.set_ticklabels(labels, minor=minor, **kwargs)
@@ -2467,18 +1994,21 @@ class Axis(martist.Artist):
         Get the bounding boxes for this `.axis` and its siblings
         as set by `.Figure.align_xlabels` or  `.Figure.align_ylabels`.
 
-        By default, it just gets bboxes for *self*.
+        By default it just gets bboxes for self.
         """
         # Get the Grouper keeping track of x or y label groups for this figure.
-        name = self._get_axis_name()
-        if name not in self.get_figure(root=False)._align_label_groups:
+        axis_names = [
+            name for name, axis in self.axes._axis_map.items()
+            if name in self.figure._align_label_groups and axis is self]
+        if len(axis_names) != 1:
             return [], []
-        grouper = self.get_figure(root=False)._align_label_groups[name]
+        axis_name, = axis_names
+        grouper = self.figure._align_label_groups[axis_name]
         bboxes = []
         bboxes2 = []
         # If we want to align labels from other Axes:
         for ax in grouper.get_siblings(self.axes):
-            axis = ax._axis_map[name]
+            axis = getattr(ax, f"{axis_name}axis")
             ticks_to_draw = axis._update_ticks()
             tlb, tlb2 = axis._get_ticklabel_bboxes(ticks_to_draw, renderer)
             bboxes.extend(tlb)
@@ -2506,15 +2036,14 @@ class Axis(martist.Artist):
         Parameters
         ----------
         tz : str or `datetime.tzinfo`, default: :rc:`timezone`
-            The timezone used to create date labels. If a string, *tz* is passed to
-            `~zoneinfo.ZoneInfo`.
+            The timezone used to create date labels.
         """
         # By providing a sample datetime instance with the desired timezone,
         # the registered converter can be selected, and the "units" attribute,
         # which is the timezone, can be set.
         if isinstance(tz, str):
-            import zoneinfo
-            tz = zoneinfo.ZoneInfo(tz)
+            import dateutil.tz
+            tz = dateutil.tz.gettz(tz)
         self.update_units(datetime.datetime(2009, 1, 1, 0, 0, 0, 0, tz))
 
     def get_tick_space(self):
@@ -2527,8 +2056,7 @@ class Axis(martist.Artist):
         Helper for `XAxis.get_ticks_position` and `YAxis.get_ticks_position`.
 
         Check the visibility of tick1line, label1, tick2line, and label2 on
-        the first major and the first minor ticks, provided these ticks are used
-        i.e. the corresponding locator is not a NullLocator, and return
+        the first major and the first minor ticks, and return
 
         - 1 if only tick1line and label1 are visible (which corresponds to
           "bottom" for the x-axis and "left" for the y-axis);
@@ -2537,29 +2065,25 @@ class Axis(martist.Artist):
         - "default" if only tick1line, tick2line and label1 are visible;
         - "unknown" otherwise.
         """
-        representative_ticks = []
-        if not isinstance(self.get_major_locator(), NullLocator):
-            representative_ticks.append(self.majorTicks[0])
-        if not isinstance(self.get_minor_locator(), NullLocator):
-            representative_ticks.append(self.minorTicks[0])
-
+        major = self.majorTicks[0]
+        minor = self.minorTicks[0]
         if all(tick.tick1line.get_visible()
                and not tick.tick2line.get_visible()
                and tick.label1.get_visible()
                and not tick.label2.get_visible()
-               for tick in representative_ticks):
+               for tick in [major, minor]):
             return 1
         elif all(tick.tick2line.get_visible()
                  and not tick.tick1line.get_visible()
                  and tick.label2.get_visible()
                  and not tick.label1.get_visible()
-                 for tick in representative_ticks):
+                 for tick in [major, minor]):
             return 2
         elif all(tick.tick1line.get_visible()
                  and tick.tick2line.get_visible()
                  and tick.label1.get_visible()
                  and not tick.label2.get_visible()
-                 for tick in representative_ticks):
+                 for tick in [major, minor]):
             return "default"
         else:
             return "unknown"
@@ -2621,13 +2145,6 @@ class XAxis(Axis):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self._init()
-
-    def _init(self):
-        """
-        Initialize the label and offsetText instance values and
-        `label_position` / `offset_text_position`.
-        """
         # x in axes coords, y in display coords (to be updated at draw time by
         # _update_label_positions and _update_offset_text_position).
         self.label.set(
@@ -2637,26 +2154,22 @@ class XAxis(Axis):
                 self.axes.transAxes, mtransforms.IdentityTransform()),
         )
         self.label_position = 'bottom'
-
-        if mpl.rcParams['xtick.labelcolor'] == 'inherit':
-            tick_color = mpl.rcParams['xtick.color']
-        else:
-            tick_color = mpl.rcParams['xtick.labelcolor']
-
         self.offsetText.set(
             x=1, y=0,
             verticalalignment='top', horizontalalignment='right',
             transform=mtransforms.blended_transform_factory(
                 self.axes.transAxes, mtransforms.IdentityTransform()),
             fontsize=mpl.rcParams['xtick.labelsize'],
-            color=tick_color
+            color=mpl.rcParams['xtick.color'],
         )
         self.offset_text_position = 'bottom'
 
     def contains(self, mouseevent):
-        """Test whether the mouse event occurred in the x-axis."""
-        if self._different_canvas(mouseevent):
-            return False, {}
+        """Test whether the mouse event occurred in the x axis."""
+        inside, info = self._default_contains(mouseevent)
+        if inside is not None:
+            return inside, info
+
         x, y = mouseevent.x, mouseevent.y
         try:
             trans = self.axes.transAxes.inverted()
@@ -2665,8 +2178,8 @@ class XAxis(Axis):
             return False, {}
         (l, b), (r, t) = self.axes.transAxes.transform([(0, 0), (1, 1)])
         inaxis = 0 <= xaxes <= 1 and (
-            b - self._pickradius < y < b or
-            t < y < t + self._pickradius)
+            b - self.pickradius < y < b or
+            t < y < t + self.pickradius)
         return inaxis, {}
 
     def set_label_position(self, position):
@@ -2677,7 +2190,7 @@ class XAxis(Axis):
         ----------
         position : {'top', 'bottom'}
         """
-        self.label.set_verticalalignment(_api.getitem_checked({
+        self.label.set_verticalalignment(_api.check_getitem({
             'top': 'baseline', 'bottom': 'top',
         }, position=position))
         self.label_position = position
@@ -2694,20 +2207,34 @@ class XAxis(Axis):
         # get bounding boxes for this axis and any siblings
         # that have been set by `fig.align_xlabels()`
         bboxes, bboxes2 = self._get_tick_boxes_siblings(renderer=renderer)
-        x, y = self.label.get_position()
 
+        x, y = self.label.get_position()
         if self.label_position == 'bottom':
-            # Union with extents of the bottom spine if present, of the axes otherwise.
-            bbox = mtransforms.Bbox.union([
-                *bboxes, self.axes.spines.get("bottom", self.axes).get_window_extent()])
+            try:
+                spine = self.axes.spines['bottom']
+                spinebbox = spine.get_window_extent()
+            except KeyError:
+                # use Axes if spine doesn't exist
+                spinebbox = self.axes.bbox
+            bbox = mtransforms.Bbox.union(bboxes + [spinebbox])
+            bottom = bbox.y0
+
             self.label.set_position(
-                (x, bbox.y0 - self.labelpad * self.get_figure(root=True).dpi / 72))
+                (x, bottom - self.labelpad * self.figure.dpi / 72)
+            )
         else:
-            # Union with extents of the top spine if present, of the axes otherwise.
-            bbox = mtransforms.Bbox.union([
-                *bboxes2, self.axes.spines.get("top", self.axes).get_window_extent()])
+            try:
+                spine = self.axes.spines['top']
+                spinebbox = spine.get_window_extent()
+            except KeyError:
+                # use Axes if spine doesn't exist
+                spinebbox = self.axes.bbox
+            bbox = mtransforms.Bbox.union(bboxes2 + [spinebbox])
+            top = bbox.y1
+
             self.label.set_position(
-                (x, bbox.y1 + self.labelpad * self.get_figure(root=True).dpi / 72))
+                (x, top + self.labelpad * self.figure.dpi / 72)
+            )
 
     def _update_offset_text_position(self, bboxes, bboxes2):
         """
@@ -2723,15 +2250,37 @@ class XAxis(Axis):
             else:
                 bbox = mtransforms.Bbox.union(bboxes)
                 bottom = bbox.y0
-            y = bottom - self.OFFSETTEXTPAD * self.get_figure(root=True).dpi / 72
+            y = bottom - self.OFFSETTEXTPAD * self.figure.dpi / 72
         else:
             if not len(bboxes2):
                 top = self.axes.bbox.ymax
             else:
                 bbox = mtransforms.Bbox.union(bboxes2)
                 top = bbox.y1
-            y = top + self.OFFSETTEXTPAD * self.get_figure(root=True).dpi / 72
+            y = top + self.OFFSETTEXTPAD * self.figure.dpi / 72
         self.offsetText.set_position((x, y))
+
+    def get_text_heights(self, renderer):
+        """
+        Return how much space should be reserved for text above and below the
+        Axes, as a pair of floats.
+        """
+        bbox, bbox2 = self.get_ticklabel_extents(renderer)
+        # MGDTODO: Need a better way to get the pad
+        pad_pixels = self.majorTicks[0].get_pad_pixels()
+
+        above = 0.0
+        if bbox2.height:
+            above += bbox2.height + pad_pixels
+        below = 0.0
+        if bbox.height:
+            below += bbox.height + pad_pixels
+
+        if self.get_label_position() == 'top':
+            above += self.label.get_window_extent(renderer).height + pad_pixels
+        else:
+            below += self.label.get_window_extent(renderer).height + pad_pixels
+        return above, below
 
     def set_ticks_position(self, position):
         """
@@ -2746,6 +2295,8 @@ class XAxis(Axis):
             can be used if you don't want any ticks. 'none' and 'both'
             affect only the ticks, not the labels.
         """
+        _api.check_in_list(['top', 'bottom', 'both', 'default', 'none'],
+                           position=position)
         if position == 'top':
             self.set_tick_params(which='both', top=True, labeltop=True,
                                  bottom=False, labelbottom=False)
@@ -2768,8 +2319,7 @@ class XAxis(Axis):
             self._tick_position = 'bottom'
             self.offsetText.set_verticalalignment('top')
         else:
-            _api.check_in_list(['top', 'bottom', 'both', 'default', 'none'],
-                               position=position)
+            assert False, "unhandled parameter not caught by _check_in_list"
         self.stale = True
 
     def tick_top(self):
@@ -2818,8 +2368,8 @@ class XAxis(Axis):
         # not changed the view:
         if (not self.axes.dataLim.mutatedx() and
                 not self.axes.viewLim.mutatedx()):
-            if self._converter is not None:
-                info = self._converter.axisinfo(self.units, self)
+            if self.converter is not None:
+                info = self.converter.axisinfo(self.units, self)
                 if info.default_limits is not None:
                     xmin, xmax = self.convert_units(info.default_limits)
                     self.axes.viewLim.intervalx = xmin, xmax
@@ -2827,7 +2377,7 @@ class XAxis(Axis):
 
     def get_tick_space(self):
         ends = mtransforms.Bbox.unit().transformed(
-            self.axes.transAxes - self.get_figure(root=False).dpi_scale_trans)
+            self.axes.transAxes - self.figure.dpi_scale_trans)
         length = ends.width * 72
         # There is a heuristic here that the aspect ratio of tick text
         # is no more than 3:1
@@ -2845,13 +2395,6 @@ class YAxis(Axis):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self._init()
-
-    def _init(self):
-        """
-        Initialize the label and offsetText instance values and
-        `label_position` / `offset_text_position`.
-        """
         # x in display coords, y in axes coords (to be updated at draw time by
         # _update_label_positions and _update_offset_text_position).
         self.label.set(
@@ -2862,12 +2405,6 @@ class YAxis(Axis):
                 mtransforms.IdentityTransform(), self.axes.transAxes),
         )
         self.label_position = 'left'
-
-        if mpl.rcParams['ytick.labelcolor'] == 'inherit':
-            tick_color = mpl.rcParams['ytick.color']
-        else:
-            tick_color = mpl.rcParams['ytick.labelcolor']
-
         # x in axes coords, y in display coords(!).
         self.offsetText.set(
             x=0, y=0.5,
@@ -2875,14 +2412,16 @@ class YAxis(Axis):
             transform=mtransforms.blended_transform_factory(
                 self.axes.transAxes, mtransforms.IdentityTransform()),
             fontsize=mpl.rcParams['ytick.labelsize'],
-            color=tick_color
+            color=mpl.rcParams['ytick.color'],
         )
         self.offset_text_position = 'left'
 
     def contains(self, mouseevent):
         # docstring inherited
-        if self._different_canvas(mouseevent):
-            return False, {}
+        inside, info = self._default_contains(mouseevent)
+        if inside is not None:
+            return inside, info
+
         x, y = mouseevent.x, mouseevent.y
         try:
             trans = self.axes.transAxes.inverted()
@@ -2891,8 +2430,8 @@ class YAxis(Axis):
             return False, {}
         (l, b), (r, t) = self.axes.transAxes.transform([(0, 0), (1, 1)])
         inaxis = 0 <= yaxes <= 1 and (
-            l - self._pickradius < x < l or
-            r < x < r + self._pickradius)
+            l - self.pickradius < x < l or
+            r < x < r + self.pickradius)
         return inaxis, {}
 
     def set_label_position(self, position):
@@ -2904,7 +2443,7 @@ class YAxis(Axis):
         position : {'left', 'right'}
         """
         self.label.set_rotation_mode('anchor')
-        self.label.set_verticalalignment(_api.getitem_checked({
+        self.label.set_verticalalignment(_api.check_getitem({
             'left': 'bottom', 'right': 'top',
         }, position=position))
         self.label_position = position
@@ -2922,19 +2461,32 @@ class YAxis(Axis):
         # that have been set by `fig.align_ylabels()`
         bboxes, bboxes2 = self._get_tick_boxes_siblings(renderer=renderer)
         x, y = self.label.get_position()
-
         if self.label_position == 'left':
-            # Union with extents of the left spine if present, of the axes otherwise.
-            bbox = mtransforms.Bbox.union([
-                *bboxes, self.axes.spines.get("left", self.axes).get_window_extent()])
+            try:
+                spine = self.axes.spines['left']
+                spinebbox = spine.get_window_extent()
+            except KeyError:
+                # use Axes if spine doesn't exist
+                spinebbox = self.axes.bbox
+            bbox = mtransforms.Bbox.union(bboxes + [spinebbox])
+            left = bbox.x0
             self.label.set_position(
-                (bbox.x0 - self.labelpad * self.get_figure(root=True).dpi / 72, y))
+                (left - self.labelpad * self.figure.dpi / 72, y)
+            )
+
         else:
-            # Union with extents of the right spine if present, of the axes otherwise.
-            bbox = mtransforms.Bbox.union([
-                *bboxes2, self.axes.spines.get("right", self.axes).get_window_extent()])
+            try:
+                spine = self.axes.spines['right']
+                spinebbox = spine.get_window_extent()
+            except KeyError:
+                # use Axes if spine doesn't exist
+                spinebbox = self.axes.bbox
+
+            bbox = mtransforms.Bbox.union(bboxes2 + [spinebbox])
+            right = bbox.x1
             self.label.set_position(
-                (bbox.x1 + self.labelpad * self.get_figure(root=True).dpi / 72, y))
+                (right + self.labelpad * self.figure.dpi / 72, y)
+            )
 
     def _update_offset_text_position(self, bboxes, bboxes2):
         """
@@ -2949,7 +2501,7 @@ class YAxis(Axis):
             bbox = self.axes.bbox
         top = bbox.ymax
         self.offsetText.set_position(
-            (x, top + self.OFFSETTEXTPAD * self.get_figure(root=True).dpi / 72)
+            (x, top + self.OFFSETTEXTPAD * self.figure.dpi / 72)
         )
 
     def set_offset_position(self, position):
@@ -2959,11 +2511,29 @@ class YAxis(Axis):
         position : {'left', 'right'}
         """
         x, y = self.offsetText.get_position()
-        x = _api.getitem_checked({'left': 0, 'right': 1}, position=position)
+        x = _api.check_getitem({'left': 0, 'right': 1}, position=position)
 
         self.offsetText.set_ha(position)
         self.offsetText.set_position((x, y))
         self.stale = True
+
+    def get_text_widths(self, renderer):
+        bbox, bbox2 = self.get_ticklabel_extents(renderer)
+        # MGDTODO: Need a better way to get the pad
+        pad_pixels = self.majorTicks[0].get_pad_pixels()
+
+        left = 0.0
+        if bbox.width:
+            left += bbox.width + pad_pixels
+        right = 0.0
+        if bbox2.width:
+            right += bbox2.width + pad_pixels
+
+        if self.get_label_position() == 'left':
+            left += self.label.get_window_extent(renderer).width + pad_pixels
+        else:
+            right += self.label.get_window_extent(renderer).width + pad_pixels
+        return left, right
 
     def set_ticks_position(self, position):
         """
@@ -2978,6 +2548,8 @@ class YAxis(Axis):
             can be used if you don't want any ticks. 'none' and 'both'
             affect only the ticks, not the labels.
         """
+        _api.check_in_list(['left', 'right', 'both', 'default', 'none'],
+                           position=position)
         if position == 'right':
             self.set_tick_params(which='both', right=True, labelright=True,
                                  left=False, labelleft=False)
@@ -2996,8 +2568,7 @@ class YAxis(Axis):
             self.set_tick_params(which='both', right=True, labelright=False,
                                  left=True, labelleft=True)
         else:
-            _api.check_in_list(['left', 'right', 'both', 'default', 'none'],
-                               position=position)
+            assert False, "unhandled parameter not caught by _check_in_list"
         self.stale = True
 
     def tick_right(self):
@@ -3048,8 +2619,8 @@ class YAxis(Axis):
         # not changed the view:
         if (not self.axes.dataLim.mutatedy() and
                 not self.axes.viewLim.mutatedy()):
-            if self._converter is not None:
-                info = self._converter.axisinfo(self.units, self)
+            if self.converter is not None:
+                info = self.converter.axisinfo(self.units, self)
                 if info.default_limits is not None:
                     ymin, ymax = self.convert_units(info.default_limits)
                     self.axes.viewLim.intervaly = ymin, ymax
@@ -3057,7 +2628,7 @@ class YAxis(Axis):
 
     def get_tick_space(self):
         ends = mtransforms.Bbox.unit().transformed(
-            self.axes.transAxes - self.get_figure(root=False).dpi_scale_trans)
+            self.axes.transAxes - self.figure.dpi_scale_trans)
         length = ends.height * 72
         # Having a spacing of at least 2 just looks good.
         size = self._get_tick_label_size('y') * 2

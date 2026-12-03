@@ -1,74 +1,90 @@
 API Reference
 =============
 
-Matplotlib interfaces
----------------------
+When using the library you will typically create
+:doc:`Figure <figure_api>` and :doc:`Axes <axes_api>` objects and
+call their methods to add content and modify the appearance.
 
-Matplotlib has two interfaces. See :ref:`api_interfaces` for a more detailed
-description of both and their recommended use cases.
+- :mod:`matplotlib.figure`: axes creation, figure-level content
+- :mod:`matplotlib.axes`: most plotting methods, Axes labels, access to axis
+  styling, etc.
 
-.. grid:: 1 1 2 2
-    :padding: 0
-    :gutter: 2
+Example: We create a Figure ``fig`` and Axes ``ax``. Then we call
+methods on them to plot data, add axis labels and a figure title.
 
-    .. grid-item-card::
-        :shadow: none
-        :class-footer: api-interface-footer
+.. plot::
+   :include-source:
+   :align: center
 
-        **Axes interface** (object-based, explicit)
+   import matplotlib.pyplot as plt
+   import numpy as np
 
-        create a `.Figure` and one or more `~.axes.Axes` objects, then *explicitly* use
-        methods on these objects to add data, configure limits, set labels etc.
+   x = np.arange(0, 4, 0.05)
+   y = np.sin(x*np.pi)
 
-        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-        API:
-
-        - `~.pyplot.subplots`: create Figure and Axes
-        - :mod:`~matplotlib.axes`: add data, limits, labels etc.
-        - `.Figure`: for figure-level methods
-
-        +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-
-        Example:
-
-        .. code-block:: python
-           :class: api-interface-example
-
-           fig, ax = plt.subplots()
-           ax.plot(x, y)
-           ax.set_title("Sample plot")
-           plt.show()
+   fig, ax = plt.subplots(figsize=(3,2), constrained_layout=True)
+   ax.plot(x, y)
+   ax.set_xlabel('t [s]')
+   ax.set_ylabel('S [V]')
+   ax.set_title('Sine wave')
+   fig.set_facecolor('lightsteelblue')
 
 
-    .. grid-item-card::
-        :shadow: none
-        :class-footer: api-interface-footer
 
-        **pyplot interface** (function-based, implicit)
+.. _usage_patterns:
 
-        consists of functions in the `.pyplot` module. Figure and Axes are manipulated
-        through these functions and are only *implicitly* present in the background.
+Usage patterns
+--------------
 
-        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Below we describe several common approaches to plotting with Matplotlib.  See
+:ref:`api_interfaces` for an explanation of the trade-offs between the supported user
+APIs.
 
-        API:
 
-        - `matplotlib.pyplot`
+The explicit API
+^^^^^^^^^^^^^^^^
 
-        +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+At its core, Matplotlib is an object-oriented library. We recommend directly
+working with the objects if you need more control and customization of your
+plots.
 
-        Example:
+In many cases you will create a `.Figure` and one or more
+`~matplotlib.axes.Axes` using `.pyplot.subplots` and from then on only work
+on these objects. However, it's also possible to create `.Figure`\ s
+explicitly (e.g. when including them in GUI applications).
 
-        .. code-block:: python
-           :class: api-interface-example
+Further reading:
 
-           plt.plot(x, y)
-           plt.title("Sample plot")
-           plt.show()
+- `matplotlib.axes.Axes` and `matplotlib.figure.Figure` for an overview of
+  plotting functions.
+- Most of the :ref:`examples <examples-index>` use the object-oriented approach
+  (except for the pyplot section)
 
+
+The implicit API
+^^^^^^^^^^^^^^^^
+
+`matplotlib.pyplot` is a collection of functions that make
+Matplotlib work like MATLAB. Each pyplot function makes some change to a
+figure: e.g., creates a figure, creates a plotting area in a figure, plots
+some lines in a plotting area, decorates the plot with labels, etc.
+
+`.pyplot` is mainly intended for interactive plots and simple cases of
+programmatic plot generation.
+
+Further reading:
+
+- The `matplotlib.pyplot` function reference
+- :doc:`/tutorials/introductory/pyplot`
+- :ref:`Pyplot examples <pyplots_examples>`
 
 .. _api-index:
+
+The pylab API (discouraged)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. automodule:: pylab
+   :no-members:
 
 Modules
 -------
@@ -79,6 +95,7 @@ Alphabetical list of modules:
    :maxdepth: 1
 
    matplotlib_configuration_api.rst
+   afm_api.rst
    animation_api.rst
    artist_api.rst
    axes_api.rst
@@ -88,24 +105,24 @@ Alphabetical list of modules:
    backend_tools_api.rst
    index_backend_api.rst
    bezier_api.rst
+   blocking_input_api.rst
    category_api.rst
    cbook_api.rst
    cm_api.rst
    collections_api.rst
    colorbar_api.rst
-   colorizer_api.rst
    colors_api.rst
    container_api.rst
    contour_api.rst
    dates_api.rst
+   docstring_api.rst
    dviread.rst
    figure_api.rst
    font_manager_api.rst
-   ft2font.rst
+   fontconfig_pattern_api.rst
    gridspec_api.rst
    hatch_api.rst
    image_api.rst
-   inset_api.rst
    layout_engine_api.rst
    legend_api.rst
    legend_handler_api.rst
@@ -125,28 +142,24 @@ Alphabetical list of modules:
    scale_api.rst
    sphinxext_mathmpl_api.rst
    sphinxext_plot_directive_api.rst
-   sphinxext_figmpl_directive_api.rst
-   sphinxext_roles.rst
    spines_api.rst
    style_api.rst
    table_api.rst
    testing_api.rst
    text_api.rst
    texmanager_api.rst
+   textpath_api.rst
    ticker_api.rst
+   tight_bbox_api.rst
+   tight_layout_api.rst
    transformations.rst
    tri_api.rst
-   typing_api.rst
+   type1font.rst
    units_api.rst
    widgets_api.rst
-   _afm_api.rst
    _api_api.rst
-   _docstring_api.rst
    _enums_api.rst
-   _type1font.rst
-   _tight_bbox_api.rst
-   _tight_layout_api.rst
    toolkits/mplot3d.rst
    toolkits/axes_grid1.rst
    toolkits/axisartist.rst
-   pylab.rst
+   toolkits/axes_grid.rst

@@ -1,9 +1,8 @@
 import numpy as np
 import pytest
 
-import matplotlib.path as mpath
 import matplotlib.pyplot as plt
-from matplotlib.spines import Spine, Spines
+from matplotlib.spines import Spines
 from matplotlib.testing.decorators import check_figures_equal, image_comparison
 
 
@@ -12,9 +11,6 @@ def test_spine_class():
     class SpineMock:
         def __init__(self):
             self.val = None
-
-        def set(self, **kwargs):
-            vars(self).update(kwargs)
 
         def set_val(self, val):
             self.val = val
@@ -39,9 +35,6 @@ def test_spine_class():
     spines[:].set_val('y')
     assert all(spine.val == 'y' for spine in spines.values())
 
-    spines[:].set(foo='bar')
-    assert all(spine.foo == 'bar' for spine in spines.values())
-
     with pytest.raises(AttributeError, match='foo'):
         spines.foo
     with pytest.raises(KeyError, match='foo'):
@@ -56,7 +49,7 @@ def test_spine_class():
         spines['top':]
 
 
-@image_comparison(['spines_axes_positions.png'], style='mpl20')
+@image_comparison(['spines_axes_positions'])
 def test_spines_axes_positions():
     # SF bug 2852168
     fig = plt.figure()
@@ -73,7 +66,7 @@ def test_spines_axes_positions():
     ax.spines.bottom.set_color('none')
 
 
-@image_comparison(['spines_data_positions.png'], style='mpl20')
+@image_comparison(['spines_data_positions'])
 def test_spines_data_positions():
     fig, ax = plt.subplots()
     ax.spines.left.set_position(('data', -1.5))
@@ -82,11 +75,9 @@ def test_spines_data_positions():
     ax.spines.bottom.set_position('zero')
     ax.set_xlim([-2, 2])
     ax.set_ylim([-2, 2])
-    ax.xaxis.set_ticks_position('both')
-    ax.yaxis.set_ticks_position('both')
 
 
-@check_figures_equal()
+@check_figures_equal(extensions=["png"])
 def test_spine_nonlinear_data_positions(fig_test, fig_ref):
     plt.style.use("default")
 
@@ -107,7 +98,7 @@ def test_spine_nonlinear_data_positions(fig_test, fig_ref):
     ax.tick_params(axis="y", labelleft=False, left=False, right=True)
 
 
-@image_comparison(['spines_capstyle.png'], style='_classic_test')
+@image_comparison(['spines_capstyle'])
 def test_spines_capstyle():
     # issue 2542
     plt.rc('axes', linewidth=20)
@@ -143,74 +134,3 @@ def test_label_without_ticks():
         spine.get_path()).get_extents()
     assert ax.xaxis.label.get_position()[1] < spinebbox.ymin, \
         "X-Axis label not below the spine"
-
-
-@image_comparison(['black_axes.png'], style='_classic_test')
-def test_spines_black_axes():
-    # GitHub #18804
-    plt.rcParams["savefig.pad_inches"] = 0
-    plt.rcParams["savefig.bbox"] = 'tight'
-    fig = plt.figure(0, figsize=(4, 4))
-    ax = fig.add_axes((0, 0, 1, 1))
-    ax.set_xticklabels([])
-    ax.set_yticklabels([])
-    ax.set_xticks([])
-    ax.set_yticks([])
-    ax.set_facecolor((0, 0, 0))
-
-
-def test_arc_spine_inner_no_axis():
-    # Backcompat: smoke test that inner arc spine does not need a registered
-    # axis in order to be drawn
-    fig = plt.figure()
-    ax = fig.add_subplot(projection="polar")
-    inner_spine = ax.spines["inner"]
-    inner_spine.register_axis(None)
-    assert ax.spines["inner"].axis is None
-
-    fig.draw_without_rendering()
-
-
-def test_spine_set_bounds_with_none():
-    """Test that set_bounds(None, ...) uses original axis view limits."""
-    fig, ax = plt.subplots()
-
-    # Plot some data to set axis limits
-    x = np.linspace(0, 10, 100)
-    y = np.sin(x)
-    ax.plot(x, y)
-
-    xlim = ax.viewLim.intervalx
-    ylim = ax.viewLim.intervaly
-    # Use modified set_bounds with None
-    ax.spines['bottom'].set_bounds(2, None)
-    ax.spines['left'].set_bounds(None, None)
-
-    # Check that get_bounds returns correct numeric values
-    bottom_bound = ax.spines['bottom'].get_bounds()
-    assert bottom_bound[1] is not None, "Higher bound should be numeric"
-    assert np.isclose(bottom_bound[0], 2), "Lower bound should match provided value"
-    assert np.isclose(bottom_bound[1],
-                       xlim[1]), "Upper bound should match original value"
-
-    left_bound = ax.spines['left'].get_bounds()
-    assert (left_bound[0] is not None) and (left_bound[1] is not None), \
-        "left bound should be numeric"
-    assert np.isclose(left_bound[0], ylim[0]), "Lower bound should match original value"
-    assert np.isclose(left_bound[1], ylim[1]), "Upper bound should match original value"
-
-
-def test_clear_with_custom_spine_type():
-    # Spines with a non-cartesian spine_type (e.g. cartopy's GeoSpine) manage
-    # their own transform and may reject set_position(); Axes.clear() must not
-    # call _ensure_transform_is_set() on them. See SciTools/cartopy#2674.
-    class NoPositionSpine(Spine):
-        def __init__(self, axes, **kwargs):
-            super().__init__(axes, 'geo', mpath.Path(np.empty((0, 2))), **kwargs)
-
-        def set_position(self, position):
-            raise NotImplementedError('spine does not support set_position')
-
-    fig, ax = plt.subplots()
-    ax.spines['geo'] = NoPositionSpine(ax)
-    ax.clear()  # must not raise

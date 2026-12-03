@@ -100,13 +100,11 @@ typedef int (*Tk_PhotoPutBlock_t) (Tcl_Interp *interp, Tk_PhotoHandle handle,
         Tk_PhotoImageBlock *blockPtr, int x, int y,
         int width, int height, int compRule);
 
+#ifdef WIN32_DLL
 /* Typedefs derived from function signatures in Tcl header */
-/* Tcl_SetVar typedef */
 typedef const char *(*Tcl_SetVar_t)(Tcl_Interp *interp, const char *varName,
                                     const char *newValue, int flags);
-/* Tcl_SetVar2 typedef */
-typedef const char *(*Tcl_SetVar2_t)(Tcl_Interp *interp, const char *part1, const char *part2,
-                                     const char *newValue, int flags);
+#endif
 
 #ifdef __cplusplus
 }
